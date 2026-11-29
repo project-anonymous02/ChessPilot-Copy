@@ -24,12 +24,20 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+data class EngineCandidate(
+    val multipv: Int,
+    val moveUci: String,
+    val scoreCentipawns: Int,
+    val depth: Int
+)
+
 data class EngineAnalysis(
     val bestMoveUci: String,
     val ponderMoveUci: String?,
     val depth: Int?,
     val score: String?,
-    val principalVariationUci: List<String>
+    val principalVariationUci: List<String>,
+    val candidates: List<EngineCandidate> = emptyList()
 )
 
 sealed interface EngineResult {
@@ -78,15 +86,33 @@ class StockfishEngine(context: Context) : Closeable {
     }
 
     fun analyze(fen: String, depth: Int = 12, callback: (EngineResult) -> Unit) {
-        enqueue(fen, depth, validate = true, callback)
+        enqueue(fen, depth, movetimeMs = null, validate = true, multiPv = 1, callback = callback)
+    }
+
+    /** Analyze a position with four ranked principal variations for local training profiles. */
+    fun analyzeCandidates(fen: String, callback: (EngineResult) -> Unit) {
+        enqueue(fen, depth = 12, movetimeMs = null, validate = true, multiPv = 4, callback = callback)
+    }
+
+    /** Analyze one position with a UCI movetime limit instead of a fixed depth. */
+    fun analyzeForTime(fen: String, movetimeMs: Long, callback: (EngineResult) -> Unit) {
+        require(movetimeMs in 1L..120_000L) { "Waktu pencarian harus 1–120000 ms." }
+        enqueue(fen, depth = 12, movetimeMs = movetimeMs, validate = true, multiPv = 1, callback = callback)
     }
 
     /** Use only when the caller has already validated this exact FEN. */
     fun analyzeValidated(fen: String, depth: Int = 12, callback: (EngineResult) -> Unit) {
-        enqueue(fen, depth, validate = false, callback)
+        enqueue(fen, depth, movetimeMs = null, validate = false, multiPv = 1, callback = callback)
     }
 
-    private fun enqueue(fen: String, depth: Int, validate: Boolean, callback: (EngineResult) -> Unit) {
+    private fun enqueue(
+        fen: String,
+        depth: Int,
+        movetimeMs: Long?,
+        validate: Boolean,
+        multiPv: Int,
+        callback: (EngineResult) -> Unit
+    ) {
         require(depth in 1..20) { "Depth harus berada di antara 1 dan 20." }
         synchronized(requestLock) {
             if (closed) return
@@ -95,13 +121,20 @@ class StockfishEngine(context: Context) : Closeable {
             if (searching) sendCommand("stop")
             executor.execute {
                 if (closed || requestId != requestGeneration.get()) return@execute
-                val result = runAnalysis(fen, depth, requestId, validate)
+                val result = runAnalysis(fen, depth, movetimeMs, requestId, validate, multiPv)
                 if (!closed && requestId == requestGeneration.get()) callback(result)
             }
         }
     }
 
-    private fun runAnalysis(fen: String, depth: Int, requestId: Long, validate: Boolean): EngineResult {
+    private fun runAnalysis(
+        fen: String,
+        depth: Int,
+        movetimeMs: Long?,
+        requestId: Long,
+        validate: Boolean,
+        multiPv: Int
+    ): EngineResult {
         if (closed) return EngineResult.Failure("Engine sudah ditutup.")
         if (validate) {
             when (val validation = ChessRulesValidator.inspect(fen)) {
@@ -119,9 +152,11 @@ class StockfishEngine(context: Context) : Closeable {
                 if (closed || requestId != requestGeneration.get()) {
                     return EngineResult.Failure("Analisis digantikan posisi terbaru.")
                 }
+                sendCommand("setoption name MultiPV value $multiPv")
                 sendCommand("position fen $fen")
                 searching = true
-                sendCommand("go depth $depth")
+                if (movetimeMs != null) sendCommand("go movetime $movetimeMs")
+                else sendCommand("go depth $depth")
             }
 
             var latestDepth: Int? = null
@@ -129,27 +164,57 @@ class StockfishEngine(context: Context) : Closeable {
             var latestPv: List<String> = emptyList()
             var bestMove: String? = null
             var ponder: String? = null
+            val candidatesByRank = sortedMapOf<Int, EngineCandidate>()
             var lineCount = 0
             while (lineCount++ < 100_000) {
                 val line = readLine()
                 if (line.startsWith("info depth ") && line.contains(" pv ")) {
                     val info = UciInfoParser.parseInfo(line)
-                    if (info != null && (info.depth ?: 0) >= (latestDepth ?: 0)) {
-                        latestDepth = info.depth ?: latestDepth
-                        latestScore = info.score ?: latestScore
-                        if (info.principalVariation.isNotEmpty()) latestPv = info.principalVariation
+                    if (info != null) {
+                        if ((info.depth ?: 0) >= (latestDepth ?: 0) && info.multipv == 1) {
+                            latestDepth = info.depth ?: latestDepth
+                            latestScore = info.score ?: latestScore
+                            if (info.principalVariation.isNotEmpty()) latestPv = info.principalVariation
+                        }
+                        val candidateMove = info.principalVariation.firstOrNull()
+                        val candidateScore = info.scoreCentipawns
+                        val candidateDepth = info.depth
+                        if (candidateMove != null && candidateScore != null && candidateDepth != null) {
+                            val previous = candidatesByRank[info.multipv]
+                            if (previous == null || candidateDepth >= previous.depth) {
+                                candidatesByRank[info.multipv] = EngineCandidate(
+                                    multipv = info.multipv,
+                                    moveUci = candidateMove,
+                                    scoreCentipawns = candidateScore,
+                                    depth = candidateDepth
+                                )
+                            }
+                        }
                     }
                 }
                 val parsedBest = UciInfoParser.parseBestMove(line)
                 if (parsedBest != null) {
                     bestMove = parsedBest.first
                     ponder = parsedBest.second
+                    if (multiPv != 1) sendCommand("setoption name MultiPV value 1")
                     break
                 }
                 if (line.contains("CRITICAL ERROR", ignoreCase = true)) throw IllegalStateException(line)
             }
             val move = bestMove ?: throw IllegalStateException("Stockfish tidak menghasilkan langkah terbaik.")
-            EngineResult.Success(EngineAnalysis(move, ponder, latestDepth, latestScore, latestPv))
+            EngineResult.Success(
+                EngineAnalysis(
+                    move,
+                    ponder,
+                    latestDepth,
+                    latestScore,
+                    latestPv,
+                    candidatesByRank.values.toList().let { all ->
+                        val deepest = all.maxOfOrNull { it.depth }
+                        if (deepest == null) emptyList() else all.filter { it.depth == deepest }
+                    }
+                )
+            )
         } catch (exception: Exception) {
             resetWorker()
             EngineResult.Failure(exception.message ?: "Analisis Stockfish gagal.")

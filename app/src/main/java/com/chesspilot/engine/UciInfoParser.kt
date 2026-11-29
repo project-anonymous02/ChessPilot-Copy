@@ -3,7 +3,9 @@ package com.chesspilot.engine
 data class UciInfo(
     val depth: Int?,
     val score: String?,
-    val principalVariation: List<String>
+    val principalVariation: List<String>,
+    val multipv: Int = 1,
+    val scoreCentipawns: Int? = null
 )
 
 /**
@@ -31,14 +33,24 @@ object UciInfoParser {
         }
 
         val scoreIndex = tokens.indexOf("score")
+        var scoreCentipawns: Int? = null
         val score = if (scoreIndex >= 0) {
             val kind = tokens.getOrNull(scoreIndex + 1)
             val value = tokens.getOrNull(scoreIndex + 2)?.toIntOrNull()
             if (kind !in setOf("cp", "mate") || value == null) return null
+            scoreCentipawns = if (kind == "cp") value else {
+                if (value >= 0) 100_000 - value.coerceAtMost(99_999)
+                else -100_000 - value.coerceAtLeast(-99_999)
+            }
             "$kind $value"
         } else {
             null
         }
+
+        val multipvIndex = tokens.indexOf("multipv")
+        val multipv = if (multipvIndex >= 0) {
+            tokens.getOrNull(multipvIndex + 1)?.toIntOrNull()?.takeIf { it in 1..256 } ?: return null
+        } else 1
 
         val pvIndex = tokens.indexOf("pv")
         val pv = if (pvIndex >= 0) {
@@ -50,7 +62,7 @@ object UciInfoParser {
         }
 
         if (depth == null && score == null && pv.isEmpty()) return null
-        return UciInfo(depth, score, pv)
+        return UciInfo(depth, score, pv, multipv, scoreCentipawns)
     }
 
     fun parseBestMove(line: String): Pair<String, String?>? {
