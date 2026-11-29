@@ -1,6 +1,7 @@
 package com.chesspilot.automation.human
 
 import com.chesspilot.engine.EngineCandidate
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,35 +9,76 @@ import org.junit.Test
 class HumanMoveSelectorTest {
     private val openingFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
+    private val legalOpeningMoves = listOf(
+        "e2e4", "d2d4", "c2c4", "g1f3", "b1c3", "f2f4", "b2b3", "a2a3",
+        "a2a4", "b2b4", "c2c3", "d2d3", "e2e3", "f2f3", "g2g3", "g2g4"
+    )
+
+    private fun candidates(scores: List<Int> = listOf(50, 35, -80, -140, -200, -260, -320, -400)) =
+        legalOpeningMoves.take(scores.size)
+            .zip(scores)
+            .mapIndexed { index, (move, score) -> EngineCandidate(index + 1, move, score, 12) }
+
     @Test
-    fun strongestProfileKeepsBestCandidate() {
-        val candidates = listOf(
-            EngineCandidate(1, "e2e4", 30, 12),
-            EngineCandidate(2, "d2d4", 10, 12),
-            EngineCandidate(3, "c2c4", -40, 12),
-            EngineCandidate(4, "b1c3", -100, 12)
-        )
-        assertEquals("e2e4", HumanMoveSelector.select(openingFen, candidates, HumanEloProfile.ELO_3000))
+    fun elo3000AlwaysChoosesTopRankedLegalMove() {
+        repeat(50) { seed ->
+            assertEquals(
+                "e2e4",
+                HumanMoveSelector.select(openingFen, candidates(), HumanEloProfile.ELO_3000, Random(seed))
+            )
+        }
     }
 
     @Test
-    fun lowDifficultyStillFiltersCandidatesOutsideSafetyWindow() {
-        val candidates = listOf(
-            EngineCandidate(1, "e2e4", 30, 12),
-            EngineCandidate(2, "d2d4", 10, 12),
-            EngineCandidate(3, "c2c4", -40, 12),
-            EngineCandidate(4, "b1c3", -150, 12)
-        )
-        val selected = HumanMoveSelector.select(openingFen, candidates, HumanEloProfile.ELO_100)
-        assertTrue(selected == "e2e4" || selected == "d2d4" || selected == "c2c4")
+    fun elo2000OnlySelectsNearBestMovesAndNeverLargeBlunders() {
+        val options = candidates(listOf(50, 35, 10, -140, -200, -260, -320, -400))
+        repeat(100) { seed ->
+            val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_2000, Random(seed))
+            assertTrue(selected == "e2e4" || selected == "d2d4")
+        }
+    }
+
+    @Test
+    fun elo100ChoosesInferiorMovesFrequentlyWhenTheyAreAvailable() {
+        val options = candidates()
+        var nonBest = 0
+        repeat(500) { seed ->
+            val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_100, Random(seed))
+            if (selected != "e2e4") nonBest++
+        }
+        assertTrue("Expected frequent inaccuracies, got $nonBest/500", nonBest >= 400)
+    }
+
+    @Test
+    fun elo1000UsuallyPrefersTopMovesButCanChooseModeratelyInferiorMoves() {
+        val options = candidates(listOf(50, 35, -80, -140, -200, -260, -320, -400))
+        var nonBest = 0
+        repeat(500) { seed ->
+            val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_1000, Random(seed))
+            if (selected != "e2e4") nonBest++
+            assertTrue(selected in setOf("e2e4", "d2d4", "c2c4", "g1f3"))
+        }
+        assertTrue("Expected occasional inaccuracies, got $nonBest/500", nonBest in 90..180)
     }
 
     @Test
     fun illegalCandidateIsNeverSelected() {
-        val candidates = listOf(
+        val options = listOf(
             EngineCandidate(1, "e2e5", 50, 12),
             EngineCandidate(2, "e2e4", 20, 12)
         )
-        assertEquals("e2e4", HumanMoveSelector.select(openingFen, candidates, HumanEloProfile.ELO_1000))
+        assertEquals("e2e4", HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_1000, Random(1)))
+    }
+
+    @Test
+    fun missingCandidateFallsBackToBestAvailableLegalMove() {
+        val options = listOf(EngineCandidate(3, "c2c4", -20, 12))
+        assertEquals("c2c4", HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_100, Random(4)))
+    }
+
+    @Test
+    fun stockfishProfileReturnsBestRankedCandidate() {
+        val options = candidates()
+        assertEquals("e2e4", HumanMoveSelector.select(openingFen, options, HumanEloProfile.STOCKFISH, Random(1)))
     }
 }

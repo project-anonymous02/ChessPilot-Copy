@@ -20,6 +20,15 @@ class AdaptiveSearchBudgetManagerTest {
         assertTrue(simpleMs >= 80L)
     }
 
+
+    @Test
+    fun openingPositionIsNotMisclassifiedAsTacticalJustBecauseItHasQueens() {
+        val manager = AdaptiveSearchBudgetManager(180_000L, expectedPlies = 35, random = Random(7))
+        val allocation = manager.nextSearchBudgetMs(openingFen)
+        assertEquals("Opening / posisi penuh", manager.lastDecision()?.complexity)
+        assertTrue(allocation < 6_000L)
+    }
+
     @Test
     fun zeroBudgetUsesFastSearchInsteadOfWaiting() {
         val manager = AdaptiveSearchBudgetManager(0L, random = Random(1))
@@ -53,6 +62,15 @@ class AdaptiveSearchBudgetManagerTest {
         val low = lowElo.nextSearchBudgetMs(openingFen, profileMultiplier = 0.78)
         val high = highElo.nextSearchBudgetMs(openingFen, profileMultiplier = 1.18)
         assertTrue(high > low)
+    }
+
+
+    @Test
+    fun allocationPreservesTheConfiguredReserve() {
+        val manager = AdaptiveSearchBudgetManager(12_000L, expectedPlies = 1, random = Random(2))
+        val allocation = manager.nextSearchBudgetMs(openingFen, profileMultiplier = 1.5)
+        val reserve = manager.remainingTimeMs() / 12L
+        assertTrue(allocation <= manager.remainingTimeMs() - reserve)
     }
 
     @Test

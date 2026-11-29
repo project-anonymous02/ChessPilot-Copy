@@ -1,5 +1,6 @@
 package com.chesspilot.engine
 
+import com.github.bhlangonijr.chesslib.Board
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.random.Random
@@ -39,12 +40,14 @@ class AdaptiveSearchBudgetManager(
 
         val complexity = estimateComplexity(fen)
         val pliesLeft = (expectedPlies - completedSearches).coerceAtLeast(1)
-        val reserve = (remaining / 12L).coerceAtMost(remaining / 3L)
+        val reserve = remaining / 12L
         val usable = (remaining - reserve).coerceAtLeast(1L)
         val baseShare = ceil(usable.toDouble() / pliesLeft).toLong()
         val jitter = random.nextDouble(0.88, 1.13)
         val proposed = (baseShare * complexity.first * profileMultiplier * jitter).toLong()
-        val upperBound = min(12_000L, remaining).coerceAtLeast(1L)
+        // Keep the small reserve available for later positions instead of
+        // allowing a high complexity multiplier to consume it on this move.
+        val upperBound = min(12_000L, usable).coerceAtLeast(1L)
         val allocation = proposed.coerceIn(min(80L, upperBound), upperBound)
         lastDecision = AdaptiveSearchDecision(allocation, complexity.second, remaining, completedSearches)
         return allocation
@@ -73,13 +76,27 @@ class AdaptiveSearchBudgetManager(
         val minors = pieces.count { it in "bnBN" }
         val pawns = pieces.count { it == 'p' || it == 'P' }
         val nonKings = pieces.count { it != 'k' && it != 'K' }
-        return when {
-            nonKings <= 5 -> 0.72 to "Endgame / langkah mudah"
-            queens > 0 && nonKings >= 14 -> 1.48 to "Taktis / kompleks"
-            queens > 0 -> 1.28 to "Middlegame dengan queen"
-            rooks >= 2 && minors >= 2 -> 1.12 to "Posisi terbuka"
+        // Material count estimates game phase only. The initial position has
+        // queens and many pieces too, so it must not be mislabeled as tactical.
+        val phase = when {
+            nonKings <= 5 -> 0.72 to "Endgame sederhana"
+            nonKings >= 24 -> 0.90 to "Opening / posisi penuh"
+            queens > 0 && nonKings >= 10 -> 1.32 to "Middlegame dengan queen"
+            queens > 0 -> 1.15 to "Posisi dengan queen"
+            rooks >= 2 && minors >= 2 -> 1.08 to "Posisi terbuka"
             minors >= 3 || pawns >= 10 -> 1.0 to "Posisi normal"
-            else -> 0.86 to "Posisi relatif sederhana"
+            else -> 0.84 to "Posisi relatif sederhana"
         }
+        val legalMoveCount = runCatching {
+            Board().also { it.loadFromFen(fen) }.legalMoves().size
+        }.getOrNull()
+        val mobilityFactor = when {
+            legalMoveCount != null && legalMoveCount in 1..3 -> 1.12
+            legalMoveCount != null && legalMoveCount >= 35 -> 1.10
+            legalMoveCount != null && legalMoveCount >= 26 -> 1.04
+            else -> 1.0
+        }
+        val multiplier = (phase.first * mobilityFactor).coerceIn(0.65, 1.5)
+        return multiplier to phase.second
     }
 }

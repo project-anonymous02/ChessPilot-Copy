@@ -283,13 +283,7 @@ val useHumanProfile = autoMoveEnabled && humanModeEnabled &&
 humanEloProfile != HumanEloProfile.STOCKFISH
 val shouldEngineMoveNow = autoMoveEnabled && AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)
 val searchBudget = if (shouldEngineMoveNow) {
-val profileMultiplier = if (!useHumanProfile) 1.0 else when (humanEloProfile) {
-HumanEloProfile.ELO_100 -> 0.78
-HumanEloProfile.ELO_1000 -> 0.90
-HumanEloProfile.ELO_2000 -> 1.05
-HumanEloProfile.ELO_3000 -> 1.18
-HumanEloProfile.STOCKFISH -> 1.0
-}
+val profileMultiplier = if (useHumanProfile) humanEloProfile.searchTimeMultiplier else 1.0
 (searchBudgetManager ?: newSearchBudgetManager().also { searchBudgetManager = it })
     .nextSearchBudgetMs(fen, profileMultiplier)
 } else null
@@ -341,7 +335,9 @@ else -> scheduleAutoMove(fen, move)
 }
 }
 if (searchBudget != null) {
-if (useHumanProfile) engine.analyzeCandidatesForTime(fen, searchBudget, onAnalysis)
+if (useHumanProfile) engine.analyzeCandidatesForTime(
+fen, searchBudget, humanEloProfile.multiPvCount, onAnalysis
+)
 else engine.analyzeForTime(fen, searchBudget, onAnalysis)
 } else if (useHumanProfile) engine.analyzeCandidates(fen, onAnalysis)
 else engine.analyze(fen, depth = 12, callback = onAnalysis)
@@ -462,7 +458,7 @@ panel.addView(selectorRow("Engine search budget", timeBudgetSpinner))
 panel.addView(selectorRow("Human Mode Elo", humanEloSpinner))
 panel.addView(humanModeButton)
 panel.addView(TextView(this).apply {
-text = "Budget dipakai untuk waktu berpikir Stockfish, bukan jeda. Posisi kompleks mendapat waktu lebih lama; 0 menit memakai Fast Mode. Preset Elo adalah tingkat kesulitan latihan, bukan rating terkalibrasi."
+text = "Budget adalah total waktu pencarian Stockfish, bukan jeda. Human Mode mensimulasikan tingkat akurasi: Elo rendah lebih sering memilih langkah inferior; Elo tinggi memilih kandidat teratas. Ini perkiraan latihan, bukan rating Elo terkalibrasi."
 textSize = 10f
 setTextColor(Color.rgb(155, 170, 185))
 setPadding(dp(4), dp(2), dp(4), dp(4))

@@ -16,15 +16,18 @@ waiting or becoming stuck.
 
 Before each position, the allocator divides the remaining search budget across
 an estimated remaining engine-ply horizon (35 plies when one side is selected,
-70 when both sides are selected). It weights that share using a lightweight
-FEN material heuristic:
+70 when both sides are selected). It weights that share using a lightweight FEN phase and legal-mobility heuristic:
 
 - Low-material endgames receive a smaller allocation.
-- Positions with queens and many pieces receive a larger allocation.
+- A full opening position is treated as an opening, not automatically as a
+  tactical position just because it contains queens and many pieces.
+- Queen middlegames receive a larger allocation.
+- Very low or unusually high legal-move counts modestly adjust the allocation.
 - Other middlegames and open positions receive intermediate allocations.
 - A bounded random factor (0.88–1.13) avoids identical search durations.
 - Human Mode Elo presets scale the allocation modestly; higher target Elo can
-  use more of the available search time.
+  use more of the available search time. These multipliers are defined on the
+  profile itself so the selector and search budget cannot silently drift apart.
 
 Each search is capped at 12 seconds and never receives more than the remaining
 session budget. Stockfish uses UCI `go movetime`, so its iterative-deepening
@@ -33,11 +36,13 @@ engine's existing UCI parser recognizes both centipawn and mate scores.
 
 ## Limits
 
-The FEN heuristic estimates broad position complexity; it does not prove that a
-position is tactically difficult, predict a forced mate, or guarantee finding
-checkmate within the selected budget. A forced-mate search may require much
-more time than the budget allows. The random factor changes search duration,
-not move legality or chess rules.
+The FEN heuristic is a material/phase and legal-mobility heuristic, not a
+full tactical evaluator. A queen-heavy opening is not necessarily tactically
+difficult, and a quiet-looking position may contain a forced tactic. Therefore
+its complexity labels are estimates, not proof of difficulty. It does not predict a forced mate
+or guarantee finding checkmate within the selected budget. A forced-mate search
+may require much more time than the budget allows. The random factor changes
+search duration, not move legality or chess rules.
 
 Only successful completed engine searches are charged using Stockfish's own
 measured `go`-to-`bestmove` interval. Search requests cancelled by a newer board

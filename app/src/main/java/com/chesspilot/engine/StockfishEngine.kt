@@ -90,7 +90,7 @@ class StockfishEngine(context: Context) : Closeable {
         enqueue(fen, depth, movetimeMs = null, validate = true, multiPv = 1, callback = callback)
     }
 
-    /** Analyze a position with four ranked principal variations for local training profiles. */
+    /** Analyze a position with a small ranked set for non-automated previews. */
     fun analyzeCandidates(fen: String, callback: (EngineResult) -> Unit) {
         enqueue(fen, depth = 12, movetimeMs = null, validate = true, multiPv = 4, callback = callback)
     }
@@ -102,9 +102,15 @@ class StockfishEngine(context: Context) : Closeable {
     }
 
     /** Time-limited MultiPV search for Elo-based candidate selection. */
-    fun analyzeCandidatesForTime(fen: String, movetimeMs: Long, callback: (EngineResult) -> Unit) {
+    fun analyzeCandidatesForTime(
+        fen: String,
+        movetimeMs: Long,
+        multiPv: Int = 8,
+        callback: (EngineResult) -> Unit
+    ) {
         require(movetimeMs in 1L..120_000L) { "Waktu pencarian harus 1–120000 ms." }
-        enqueue(fen, depth = 12, movetimeMs = movetimeMs, validate = true, multiPv = 4, callback = callback)
+        require(multiPv in 1..16) { "MultiPV harus berada di antara 1 dan 16." }
+        enqueue(fen, depth = 12, movetimeMs = movetimeMs, validate = true, multiPv = multiPv, callback = callback)
     }
 
     /** Use only when the caller has already validated this exact FEN. */
