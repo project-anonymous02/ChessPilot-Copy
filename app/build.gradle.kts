@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.chesspilot"
+    namespace = "com.natapilot.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.chesspilot"
+        applicationId = "com.natapilot.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 4
