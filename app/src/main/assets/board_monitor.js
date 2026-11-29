@@ -315,4 +315,4 @@
   window.addEventListener('scroll',redraw,{passive:true});
   scan();
   notify('Chess.com • DOM monitor aktif');
-})();\n
+})();
