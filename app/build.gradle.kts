@@ -33,9 +33,9 @@ android {
 }
 
 val stockfishLiteArtifacts = listOf(
-    Triple("stockfish-19-lite-single.js", "https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-lite-single.js", "ccb130d7ff29408531c47d859a49f91d59d4f482d05a53eb1a3231a4f624c91a"),
-    Triple("stockfish-19-lite-single.wasm", "https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-lite-single.wasm", "ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de"),
-    Triple("GPL-3.0.txt", "https://cdn.jsdelivr.net/npm/stockfish@19.0.1/Copying.txt", "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b")
+    Triple("stockfish-19-lite-single.js", "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js", "ccb130d7ff29408531c47d859a49f91d59d4f482d05a53eb1a3231a4f624c91a"),
+    Triple("stockfish-19-lite-single.wasm", "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.wasm", "ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de"),
+    Triple("GPL-3.0.txt", "https://unpkg.com/stockfish@19.0.1/Copying.txt", "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b")
 )
 
 val stockfishLiteDirectory = layout.projectDirectory.dir("src/main/assets/engine")
