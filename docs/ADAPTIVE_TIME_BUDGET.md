@@ -44,8 +44,11 @@ or guarantee finding checkmate within the selected budget. A forced-mate search
 may require much more time than the budget allows. The random factor changes
 search duration, not move legality or chess rules.
 
-Only successful completed engine searches are charged using Stockfish's own
-measured `go`-to-`bestmove` interval. Search requests cancelled by a newer board
-position do not count as completed searches. The budget manager resets when
+Only successful completed engine-turn searches are charged using Stockfish's
+own measured `go`-to-`bestmove` interval. When Auto Move is waiting for the
+opponent, ChessPilot performs only a 120 ms preview search; that preview is not
+charged to the selected budget and no human profile move is selected for it.
+Search requests cancelled by a newer board position do not count as completed
+searches. The budget manager resets when
 Auto Move is enabled, the board page reloads, the side selection changes, or
 the budget preset changes.
