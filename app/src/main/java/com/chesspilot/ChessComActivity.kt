@@ -196,7 +196,7 @@ clipToPadding = false
 setBackground(roundedBackground(Color.rgb(20, 29, 40), dp(18)))
 clipToOutline = true
 elevation = dp(12).toFloat()
-addView(content, ScrollView.LayoutParams(-1, -2))
+addView(content, FrameLayout.LayoutParams(-1, -2))
 }
 val screenWidth = resources.displayMetrics.widthPixels
 val screenHeight = resources.displayMetrics.heightPixels
@@ -221,7 +221,6 @@ visibility = View.GONE
 val logoSize = dp(58)
 overlayRoot.addView(floatingLogo, FrameLayout.LayoutParams(logoSize, logoSize))
 floatingLogo.setOnClickListener { expandOverlay() }
-restoreFloatingLogoPosition()
 attachFloatingLogoGestures()
 overlayRoot.addOnLayoutChangeListener { _, _, _, right, bottom, _, _, _, _ ->
 floatingLogo.x = floatingLogo.x.coerceIn(0f, (right - floatingLogo.width).coerceAtLeast(0).toFloat())
@@ -232,6 +231,7 @@ updated.height = (bottom * 0.68f).toInt().coerceAtLeast(dp(300))
 panelScroll.layoutParams = updated
 }
 setContentView(overlayRoot)
+restoreFloatingLogoPosition()
 if (savedInstanceState == null) webView.loadUrl("https://www.chess.com/")
 else webView.restoreState(savedInstanceState)
 showFairPlayNotice()
