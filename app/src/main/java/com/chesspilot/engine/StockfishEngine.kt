@@ -1,14 +1,24 @@
 package com.chesspilot.engine
 
+import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.chesspilot.chess.ChessRulesResult
 import com.chesspilot.chess.ChessRulesValidator
-import java.io.BufferedReader
-import java.io.BufferedWriter
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 import java.io.Closeable
-import java.io.File
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -27,19 +37,45 @@ sealed interface EngineResult {
     data class Failure(val reason: String) : EngineResult
 }
 
-/** Persistent UCI worker: one native process is reused across positions. */
+/** Persistent UCI adapter backed by the offline Stockfish.js 19 Lite single-threaded WASM worker. */
 class StockfishEngine(context: Context) : Closeable {
+    private val activity = context as? Activity
+        ?: throw IllegalArgumentException("StockfishEngine memerlukan Activity context untuk WebView lokal.")
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val requestGeneration = AtomicLong(0)
     private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
-    // Serializes request replacement with the exact point where a UCI search starts.
     private val requestLock = Any()
-    private val ioLock = Any()
-    @Volatile private var process: Process? = null
-    @Volatile private var writer: BufferedWriter? = null
-    @Volatile private var reader: BufferedReader? = null // read by the serial worker; cleared during shutdown
+    private val outputQueue = LinkedBlockingQueue<String>()
+    private val assetLoader = WebViewAssetLoader.Builder()
+        .addPathHandler("/assets/", object : WebViewAssetLoader.PathHandler {
+            override fun handle(path: String): WebResourceResponse? = try {
+                val mimeType = when {
+                    path.endsWith(".wasm", ignoreCase = true) -> "application/wasm"
+                    path.endsWith(".js", ignoreCase = true) -> "text/javascript"
+                    path.endsWith(".html", ignoreCase = true) -> "text/html"
+                    else -> "application/octet-stream"
+                }
+                WebResourceResponse(mimeType, null, appContext.assets.open(path))
+            } catch (_: IOException) {
+                null
+            }
+        })
+        .build()
+
+    @Volatile private var webView: WebView? = null
+    @Volatile private var pageReady = CountDownLatch(1)
+    @Volatile private var workerError: String? = null
     @Volatile private var searching = false
+    @Volatile private var initialized = false
     @Volatile private var closed = false
+
+    init {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "StockfishEngine harus dibuat pada main thread Android."
+        }
+        mainHandler.post { createWorkerWebView() }
+    }
 
     fun analyze(fen: String, depth: Int = 12, callback: (EngineResult) -> Unit) {
         enqueue(fen, depth, validate = true, callback)
@@ -56,11 +92,7 @@ class StockfishEngine(context: Context) : Closeable {
             if (closed) return
             val requestId = requestGeneration.incrementAndGet()
             executor.queue.clear()
-            // If a search is active, stop it while holding the same lock used to
-            // start searches. This closes the stop-before-go race window.
             if (searching) sendCommand("stop")
-            // Submit before releasing requestLock so close() cannot shut down the
-            // executor between accepting the request and queueing its task.
             executor.execute {
                 if (closed || requestId != requestGeneration.get()) return@execute
                 val result = runAnalysis(fen, depth, requestId, validate)
@@ -77,11 +109,11 @@ class StockfishEngine(context: Context) : Closeable {
                 is ChessRulesResult.Valid -> Unit
             }
         }
-        if (closed || requestId != requestGeneration.get()) return EngineResult.Failure("Analisis digantikan posisi terbaru.")
+        if (closed || requestId != requestGeneration.get()) {
+            return EngineResult.Failure("Analisis digantikan posisi terbaru.")
+        }
 
         return try {
-            // Engine startup/handshake happens before acquiring requestLock. A newer
-            // request can supersede this one while the process is being initialized.
             ensureEngine()
             synchronized(requestLock) {
                 if (closed || requestId != requestGeneration.get()) {
@@ -99,8 +131,7 @@ class StockfishEngine(context: Context) : Closeable {
             var ponder: String? = null
             var lineCount = 0
             while (lineCount++ < 100_000) {
-                val line = reader?.readLine() ?: throw IllegalStateException("Stockfish berhenti sebelum mengirim bestmove.")
-                // Most UCI output is telemetry. Parse only depth lines that carry a PV.
+                val line = readLine()
                 if (line.startsWith("info depth ") && line.contains(" pv ")) {
                     val info = UciInfoParser.parseInfo(line)
                     if (info != null && (info.depth ?: 0) >= (latestDepth ?: 0)) {
@@ -120,7 +151,7 @@ class StockfishEngine(context: Context) : Closeable {
             val move = bestMove ?: throw IllegalStateException("Stockfish tidak menghasilkan langkah terbaik.")
             EngineResult.Success(EngineAnalysis(move, ponder, latestDepth, latestScore, latestPv))
         } catch (exception: Exception) {
-            closeEngineProcess()
+            resetWorker()
             EngineResult.Failure(exception.message ?: "Analisis Stockfish gagal.")
         } finally {
             synchronized(requestLock) { searching = false }
@@ -129,55 +160,137 @@ class StockfishEngine(context: Context) : Closeable {
 
     private fun ensureEngine() {
         if (closed) throw IllegalStateException("Engine sudah ditutup.")
-        val current = process
-        if (current?.isAlive == true && writer != null && reader != null) return
-        closeEngineProcess()
-        val binary = File(appContext.applicationInfo.nativeLibraryDir, "libstockfish.so")
-        if (!binary.isFile || !binary.canExecute()) throw IllegalStateException("Stockfish ARM64 tidak ditemukan atau tidak dapat dijalankan.")
-        val child = ProcessBuilder(binary.absolutePath).redirectErrorStream(true).start()
-        synchronized(ioLock) {
-            if (closed) {
-                child.destroyForcibly()
-                throw IllegalStateException("Engine sudah ditutup.")
-            }
-            process = child
-            writer = BufferedWriter(OutputStreamWriter(child.outputStream))
-            reader = BufferedReader(InputStreamReader(child.inputStream))
+        if (initialized) return
+        val readyLatch = pageReady
+        if (!readyLatch.await(30, TimeUnit.SECONDS)) {
+            throw IllegalStateException("WebView lokal Stockfish tidak selesai dimuat.")
         }
+        workerError?.let { throw IllegalStateException(it) }
+        outputQueue.clear()
         sendCommand("uci")
         waitForToken("uciok")
-        sendCommand("setoption name Threads value 1")
-        sendCommand("setoption name Hash value 48")
+        // Lite single-threaded has no effective Threads option. Keep the hash bounded for mobile.
+        sendCommand("setoption name Hash value 16")
         sendCommand("isready")
         waitForToken("readyok")
+        initialized = true
     }
 
     private fun waitForToken(token: String, maxLines: Int = 20_000) {
         repeat(maxLines) {
-            val line = reader?.readLine() ?: throw IllegalStateException("Stockfish berhenti sebelum mengirim $token.")
+            val line = readLine()
             if (line.trim() == token) return
             if (line.contains("CRITICAL ERROR", ignoreCase = true)) throw IllegalStateException(line)
         }
         throw IllegalStateException("Respons Stockfish tidak valid: $token tidak ditemukan.")
     }
 
+    private fun readLine(): String {
+        workerError?.let { throw IllegalStateException(it) }
+        return outputQueue.poll(120, TimeUnit.SECONDS)
+            ?: throw IllegalStateException("Timeout menunggu respons Stockfish Lite.")
+    }
+
     private fun sendCommand(command: String) {
-        synchronized(ioLock) {
-            val out = writer ?: return
-            out.write(command)
-            out.newLine()
-            out.flush()
+        if (closed) return
+        val encoded = JSONObject.quote(command)
+        mainHandler.post {
+            val view = webView
+            if (view == null) {
+                workerError = "WebView Stockfish belum tersedia."
+                outputQueue.offer("CRITICAL ERROR: WebView Stockfish belum tersedia.")
+            } else {
+                view.evaluateJavascript("window.stockfishHost && window.stockfishHost.send($encoded)", null)
+            }
         }
     }
 
-    private fun closeEngineProcess() {
-        synchronized(ioLock) {
-            runCatching { writer?.close() }
-            runCatching { reader?.close() }
-            process?.destroyForcibly()
-            writer = null
-            reader = null
-            process = null
+    private fun createWorkerWebView() {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        try {
+            val view = WebView(activity)
+            view.alpha = 0f
+            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            view.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = false
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                safeBrowsingEnabled = true
+            }
+            view.addJavascriptInterface(EngineBridge(), "ChessPilotEngine")
+            view.webChromeClient = WebChromeClient()
+            view.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
+                    assetLoader.shouldInterceptRequest(request.url)
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    if (url == ENGINE_HOST_URL) pageReady.countDown()
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: android.webkit.WebResourceError
+                ) {
+                    if (request.isForMainFrame) {
+                        workerError = "Gagal memuat runtime Stockfish: ${error.description}"
+                        pageReady.countDown()
+                    }
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    workerError = "Proses WebView Stockfish berhenti (crash=${detail.didCrash()})."
+                    pageReady.countDown()
+                    return true
+                }
+            }
+            val decor = activity.window.decorView as? ViewGroup
+                ?: throw IllegalStateException("Root window Android tidak tersedia.")
+            decor.addView(view, ViewGroup.LayoutParams(1, 1))
+            webView = view
+            view.loadUrl(ENGINE_HOST_URL)
+        } catch (exception: Exception) {
+            workerError = exception.message ?: "Gagal membuat WebView Stockfish."
+            pageReady.countDown()
+        }
+    }
+
+    private inner class EngineBridge {
+        @JavascriptInterface
+        fun onOutput(value: String) {
+            if (closed || value.length > 16_384) return
+            value.split(Regex("[\r\n]+"))
+                .filter { it.isNotBlank() }
+                .forEach { outputQueue.offer(it) }
+        }
+
+        @JavascriptInterface
+        fun onError(message: String) {
+            workerError = message.take(512).ifBlank { "Stockfish Worker gagal dijalankan." }
+            outputQueue.offer("CRITICAL ERROR: $workerError")
+        }
+    }
+
+    private fun resetWorker() {
+        initialized = false
+        workerError = null
+        outputQueue.clear()
+        pageReady = CountDownLatch(1)
+        mainHandler.post {
+            val old = webView
+            webView = null
+            if (old != null) {
+                runCatching { old.evaluateJavascript("window.stockfishHost && window.stockfishHost.terminate()", null) }
+                runCatching { old.removeJavascriptInterface("ChessPilotEngine") }
+                (old.parent as? ViewGroup)?.removeView(old)
+                old.stopLoading()
+                old.destroy()
+            }
+            if (!closed) createWorkerWebView()
         }
     }
 
@@ -195,12 +308,22 @@ class StockfishEngine(context: Context) : Closeable {
             closed = true
             requestGeneration.incrementAndGet()
             executor.queue.clear()
-            if (searching) runCatching { sendCommand("stop") }
-            runCatching { sendCommand("quit") }
-            // Destroy first so a worker blocked in readLine() is released before streams close.
-            process?.destroyForcibly()
         }
         executor.shutdownNow()
-        closeEngineProcess()
+        mainHandler.post {
+            val old = webView
+            webView = null
+            if (old != null) {
+                runCatching { old.evaluateJavascript("window.stockfishHost && window.stockfishHost.terminate()", null) }
+                runCatching { old.removeJavascriptInterface("ChessPilotEngine") }
+                (old.parent as? ViewGroup)?.removeView(old)
+                old.stopLoading()
+                old.destroy()
+            }
+        }
+    }
+
+    private companion object {
+        const val ENGINE_HOST_URL = "https://appassets.androidplatform.net/assets/engine-host.html"
     }
 }

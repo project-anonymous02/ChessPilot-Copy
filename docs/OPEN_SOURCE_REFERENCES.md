@@ -39,7 +39,7 @@ ChessPilot has not integrated this recognizer or model yet. A future screenshot-
 
 Current implementation:
 - Uses Chesslib to validate FEN structure and legal moves.
-- Uses the bundled Stockfish 19 ARM64 engine for local analysis.
+- Uses the Stockfish.js 19 Lite single-threaded WASM engine for local analysis.
 - Renders the board and best-move arrow natively.
 - Debounces FEN edits and discards stale analysis callbacks.
 - Shows an explicit Fair Play warning.

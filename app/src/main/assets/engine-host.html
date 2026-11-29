@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body>
+<script>
+(() => {
+  'use strict';
+  try {
+    const worker = new Worker('engine/stockfish-19-lite-single.js');
+    worker.onmessage = event => {
+      try { window.ChessPilotEngine.onOutput(String(event.data)); } catch (_) {}
+    };
+    worker.onerror = event => {
+      try { window.ChessPilotEngine.onError(event.message || 'Stockfish worker failed to load.'); } catch (_) {}
+    };
+    window.stockfishHost = {
+      send(command) { worker.postMessage(String(command)); },
+      terminate() { worker.terminate(); }
+    };
+  } catch (error) {
+    try { window.ChessPilotEngine.onError(String(error && error.message || error)); } catch (_) {}
+  }
+})();
+</script>
+</body>
+</html>

@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(boardView, boardParams)
 
-        statusText = label("Memulai Stockfish 19…", 13f, 0xFFB8C3D1.toInt())
+        statusText = label("Memulai Stockfish 19 Lite…", 13f, 0xFFB8C3D1.toInt())
         statusText.setPadding(0, dp(14), 0, dp(5))
         root.addView(statusText)
 
@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
 
         statusText.text = "Posisi valid. Analisis otomatis dimulai setelah input berhenti…"
         moveText.text = "Menganalisis posisi"
-        detailText.text = "Stockfish 19 • depth 12"
+        detailText.text = "Stockfish 19 Lite • depth 12"
 
         val task = Runnable {
             statusText.text = "Stockfish sedang menghitung langkah terbaik…"
@@ -199,7 +199,7 @@ class MainActivity : ComponentActivity() {
                         is EngineResult.Failure -> {
                             statusText.text = "Analisis gagal"
                             moveText.text = result.reason
-                            detailText.text = "Periksa FEN dan ketersediaan binary Stockfish ARM64."
+                            detailText.text = "Periksa FEN dan ketersediaan runtime Stockfish Lite."
                             boardView.setPosition(fen)
                         }
                         is EngineResult.Success -> {
