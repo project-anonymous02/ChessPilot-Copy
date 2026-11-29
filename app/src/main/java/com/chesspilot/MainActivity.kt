@@ -1,6 +1,7 @@
 package com.chesspilot
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
@@ -142,6 +143,14 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { fenInput.setText(initialFen) }
         }
         root.addView(reset)
+
+        val timedSolver = Button(this).apply {
+            text = "Solver waktu • latihan lokal"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, TimedSolverActivity::class.java))
+            }
+        }
+        root.addView(timedSolver)
 
         root.addView(label(
             "Cara kerja: ubah FEN, ChessPilot memvalidasi posisi, menjalankan Stockfish, lalu menggambar panah dari kotak asal ke tujuan. Tidak perlu menekan tombol analisis.",
