@@ -10,7 +10,6 @@ import android.widget.ScrollView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -25,13 +24,13 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
-import com.chesspilot.automation.AutoMoveDelayBudgetManager
 import com.chesspilot.automation.AutoMoveSide
 import com.chesspilot.automation.AutoMoveTurnDetector
 import com.chesspilot.automation.human.HumanEloProfile
 import com.chesspilot.automation.human.HumanMoveSelector
 import com.chesspilot.engine.EngineResult
 import com.chesspilot.engine.StockfishEngine
+import com.chesspilot.engine.AdaptiveSearchBudgetManager
 import org.json.JSONObject
 /** Chess.com browser, board monitor, Stockfish analysis, and optional Auto Move controls. */
 class ChessComActivity : ComponentActivity() {
@@ -53,10 +52,8 @@ private var selectedSide = AutoMoveSide.WHITE
 private var timeBudgetSeconds = 600
 private var humanModeEnabled = false
 private var humanEloProfile = HumanEloProfile.ELO_1000
-private var delayBudgetManager: AutoMoveDelayBudgetManager? = null
+private var searchBudgetManager: AdaptiveSearchBudgetManager? = null
 private var pendingAutoMoveRunnable: Runnable? = null
-private var pendingAutoMoveStartedAtMs: Long? = null
-private var pendingAutoMovePlannedDelayMs = 0L
 private var pendingAutoMoveFen: String? = null
 private var latestBoardFen: String? = null
 private var latestBoardPayload: String? = null
@@ -84,7 +81,7 @@ timeBudgetSeconds = prefs.getInt("auto_move_budget_seconds", 600)
 .takeIf { seconds -> TIME_BUDGET_OPTIONS.any { it.seconds == seconds } } ?: 600
 humanModeEnabled = prefs.getBoolean("human_mode_enabled", false)
 humanEloProfile = HumanEloProfile.fromPreference(prefs.getString("human_mode_elo", "ELO_1000"))
-delayBudgetManager = if (autoMoveEnabled) newDelayBudgetManager() else null
+searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 overlayRoot = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 val content = LinearLayout(this).apply {
 orientation = LinearLayout.VERTICAL
@@ -170,8 +167,8 @@ true
 }
 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
 generation++
-cancelPendingAutoMove(countElapsed = true)
-delayBudgetManager = if (autoMoveEnabled) newDelayBudgetManager() else null
+cancelPendingAutoMove()
+searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 updateBudgetStatus()
 latestBoardFen = null
 latestBoardPayload = null
@@ -266,7 +263,7 @@ val source = data.optString("source", "DOM")
 val metadataComplete = data.optBoolean("metadataComplete", true)
 if (fen.isBlank()) return
 if (pendingAutoMoveFen != null && pendingAutoMoveFen != fen) {
-cancelPendingAutoMove(countElapsed = true)
+cancelPendingAutoMove()
 }
 latestBoardFen = fen
 latestBoardPayload = payload
@@ -284,7 +281,22 @@ status.text = if (metadataComplete) {
 }
 val useHumanProfile = autoMoveEnabled && humanModeEnabled &&
 humanEloProfile != HumanEloProfile.STOCKFISH
+val shouldEngineMoveNow = autoMoveEnabled && AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)
+val searchBudget = if (shouldEngineMoveNow) {
+val profileMultiplier = if (!useHumanProfile) 1.0 else when (humanEloProfile) {
+HumanEloProfile.ELO_100 -> 0.78
+HumanEloProfile.ELO_1000 -> 0.90
+HumanEloProfile.ELO_2000 -> 1.05
+HumanEloProfile.ELO_3000 -> 1.18
+HumanEloProfile.STOCKFISH -> 1.0
+}
+(searchBudgetManager ?: newSearchBudgetManager().also { searchBudgetManager = it })
+    .nextSearchBudgetMs(fen, profileMultiplier)
+} else null
 val onAnalysis: (EngineResult) -> Unit = { result ->
+if (shouldEngineMoveNow && result is EngineResult.Success) {
+searchBudgetManager?.recordSearchTime(result.analysis.searchTimeMs)
+}
 runOnUiThread {
 if (requestId != generation || isFinishing || isDestroyed) return@runOnUiThread
 pendingPositionKey = ""
@@ -328,7 +340,10 @@ else -> scheduleAutoMove(fen, move)
 }
 }
 }
-if (useHumanProfile) engine.analyzeCandidates(fen, onAnalysis)
+if (searchBudget != null) {
+if (useHumanProfile) engine.analyzeCandidatesForTime(fen, searchBudget, onAnalysis)
+else engine.analyzeForTime(fen, searchBudget, onAnalysis)
+} else if (useHumanProfile) engine.analyzeCandidates(fen, onAnalysis)
 else engine.analyze(fen, depth = 12, callback = onAnalysis)
 }
 private fun acknowledgeMonitor(positionKey: String, accepted: Boolean) {
@@ -443,11 +458,11 @@ setTextColor(Color.rgb(116, 164, 174))
 setPadding(dp(4), dp(4), dp(4), dp(4))
 })
 panel.addView(selectorRow("Kamu di bidak mana?", sideSpinner))
-panel.addView(selectorRow("Total time budget", timeBudgetSpinner))
+panel.addView(selectorRow("Engine search budget", timeBudgetSpinner))
 panel.addView(selectorRow("Human Mode Elo", humanEloSpinner))
 panel.addView(humanModeButton)
 panel.addView(TextView(this).apply {
-text = "Preset Elo adalah tingkat kesulitan latihan, bukan rating terkalibrasi. Human Mode aktif saat Auto Move ON."
+text = "Budget dipakai untuk waktu berpikir Stockfish, bukan jeda. Posisi kompleks mendapat waktu lebih lama; 0 menit memakai Fast Mode. Preset Elo adalah tingkat kesulitan latihan, bukan rating terkalibrasi."
 textSize = 10f
 setTextColor(Color.rgb(155, 170, 185))
 setPadding(dp(4), dp(2), dp(4), dp(4))
@@ -464,8 +479,9 @@ sideSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener
 override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
 val nextSide = AutoMoveSide.values().getOrNull(position) ?: return
 if (nextSide == selectedSide) return
-cancelPendingAutoMove(countElapsed = true)
+cancelPendingAutoMove()
 selectedSide = nextSide
+searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 prefs.edit().putString("auto_move_side", nextSide.preferenceValue).apply()
 applyAutomationSettings()
 if (autoMoveEnabled) reanalyzeLatestPosition()
@@ -476,10 +492,10 @@ timeBudgetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedLi
 override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
 val option = TIME_BUDGET_OPTIONS.getOrNull(position) ?: return
 if (option.seconds == timeBudgetSeconds) return
-cancelPendingAutoMove(countElapsed = true)
+cancelPendingAutoMove()
 timeBudgetSeconds = option.seconds
 prefs.edit().putInt("auto_move_budget_seconds", timeBudgetSeconds).apply()
-delayBudgetManager = if (autoMoveEnabled) newDelayBudgetManager() else null
+searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 updateBudgetStatus()
 status.text = "Time budget diubah: ${option.label}."
 if (autoMoveEnabled) reanalyzeLatestPosition()
@@ -534,9 +550,9 @@ setTextColor(Color.rgb(220, 228, 236))
 addView(spinner, LinearLayout.LayoutParams(0, dp(44), 1f))
 }
 private fun setAutoMoveEnabled(enabled: Boolean) {
-cancelPendingAutoMove(countElapsed = true)
+cancelPendingAutoMove()
 autoMoveEnabled = enabled
-delayBudgetManager = if (enabled) newDelayBudgetManager() else null
+searchBudgetManager = if (enabled) newSearchBudgetManager() else null
 autoMoveHandler.removeCallbacks(budgetUiRunnable)
 if (enabled) autoMoveHandler.post(budgetUiRunnable)
 updateBudgetStatus()
@@ -571,31 +587,20 @@ pendingPositionKey = ""
 lastPositionKey = ""
 handleBoardState(payload)
 }
-private fun newDelayBudgetManager() = AutoMoveDelayBudgetManager(timeBudgetSeconds * 1_000L)
+private fun newSearchBudgetManager() = AdaptiveSearchBudgetManager(
+timeBudgetSeconds * 1_000L,
+expectedPlies = if (selectedSide == AutoMoveSide.IGNORE) 70 else 35
+)
 private fun scheduleAutoMove(fen: String, move: String) {
-cancelPendingAutoMove(countElapsed = true)
-val manager = delayBudgetManager ?: newDelayBudgetManager().also { delayBudgetManager = it }
-val delayMs = manager.nextDelayMs(fen, selectedSide)
+cancelPendingAutoMove()
 val from = move.substring(0, 2)
 val to = move.substring(2, 4)
-val startedAt = SystemClock.elapsedRealtime()
 val scheduleToken = autoMoveScheduleGeneration
 pendingAutoMoveFen = fen
-pendingAutoMoveStartedAtMs = startedAt
-pendingAutoMovePlannedDelayMs = delayMs
 val runnable = object : Runnable {
 override fun run() {
 if (scheduleToken != autoMoveScheduleGeneration) return
-val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
-if (delayMs > 0L && elapsed < delayMs) {
-autoMoveHandler.postDelayed(this, delayMs - elapsed)
-updateBudgetStatus()
-return
-}
-if (delayMs > 0L) manager.recordWaitedMs(elapsed)
 pendingAutoMoveRunnable = null
-pendingAutoMoveStartedAtMs = null
-pendingAutoMovePlannedDelayMs = 0L
 pendingAutoMoveFen = null
 updateBudgetStatus()
 if (!autoMoveEnabled || isFinishing || isDestroyed) return
@@ -603,7 +608,6 @@ if (latestBoardFen != fen || !AutoMoveTurnDetector.shouldEngineMove(fen, selecte
 status.text = "Auto Move dibatalkan: posisi atau giliran sudah berubah."
 return
 }
-manager.recordMoveAttempted()
 val script = "window.ChessPilotAutomation && window.ChessPilotAutomation.play(" +
 JSONObject.quote(fen) + "," + JSONObject.quote(from) + "," +
 JSONObject.quote(to) + ",null)"
@@ -611,54 +615,33 @@ webView.evaluateJavascript(script, null)
 }
 }
 pendingAutoMoveRunnable = runnable
-status.text = when {
-manager.isImmediateMode() -> "Auto Move: 0 menit • langkah dijalankan segera setelah Stockfish selesai."
-manager.isBudgetExhausted() -> "Time budget delay habis • langkah berikutnya diteruskan tanpa penundaan."
-delayMs == 0L -> "Auto Move siap menjalankan langkah segera."
-else -> {
-val remaining = (manager.remainingBudgetMs() - delayMs).coerceAtLeast(0L)
-"Auto Move menunggu ${formatDelay(delayMs)} • sisa budget setelah langkah ${formatDelay(remaining)}."
-}
-}
-if (delayMs == 0L) autoMoveHandler.post(runnable) else autoMoveHandler.postDelayed(runnable, delayMs)
+val decision = searchBudgetManager?.lastDecision()
+status.text = if (decision != null) {
+"Auto Move cepat • Stockfish berpikir ${formatDelay(decision.searchTimeMs)} (${decision.complexity})."
+} else "Auto Move: menjalankan langkah segera."
+autoMoveHandler.post(runnable)
 updateBudgetStatus()
 }
-private fun cancelPendingAutoMove(countElapsed: Boolean) {
+private fun cancelPendingAutoMove() {
 autoMoveScheduleGeneration++
 pendingAutoMoveRunnable?.let { autoMoveHandler.removeCallbacks(it) }
-val startedAt = pendingAutoMoveStartedAtMs
-if (countElapsed && startedAt != null && pendingAutoMovePlannedDelayMs > 0L) {
-val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
-delayBudgetManager?.recordWaitedMs(elapsed)
-}
 pendingAutoMoveRunnable = null
-pendingAutoMoveStartedAtMs = null
-pendingAutoMovePlannedDelayMs = 0L
 pendingAutoMoveFen = null
 updateBudgetStatus()
 }
 private fun updateBudgetStatus() {
 if (!::budgetStatusView.isInitialized) return
-val manager = delayBudgetManager
+val manager = searchBudgetManager
 if (!autoMoveEnabled || manager == null) {
-budgetStatusView.text = "Time budget ${formatClock(timeBudgetSeconds * 1_000L)} • Auto Move OFF"
+budgetStatusView.text = "Search budget ${formatClock(timeBudgetSeconds * 1_000L)} • Auto Move OFF"
 return
 }
-val now = SystemClock.elapsedRealtime()
-val pendingElapsed = pendingAutoMoveStartedAtMs
-?.let { (now - it).coerceAtLeast(0L) } ?: 0L
-val state = manager.snapshot(pendingElapsed)
-val waitRemaining = (pendingAutoMovePlannedDelayMs - pendingElapsed).coerceAtLeast(0L)
 val decision = manager.lastDecision()
-val allocationText = decision?.let { " • Alokasi ${formatClock(it.delayMs)}" }.orEmpty()
-val waitingText = if (pendingAutoMoveStartedAtMs != null && pendingAutoMovePlannedDelayMs > 0L) {
-" • Menunggu ${formatClock(waitRemaining)}"
-} else {
-""
-}
+val allocation = decision?.let { " • Alokasi ${formatDelay(it.searchTimeMs)} (${it.complexity})" }.orEmpty()
+val mode = if (manager.isFastMode()) "Fast mode" else "Adaptive search"
 budgetStatusView.text =
-"Budget ${formatClock(state.totalBudgetMs)} • Terpakai ${formatClock(state.consumedBudgetMs)} • Sisa ${formatClock(state.remainingBudgetMs)}\n" +
-"${state.phase.displayName} • Estimasi ${state.estimatedRemainingMoves} langkah$allocationText$waitingText"
+"Search ${formatClock(manager.totalTimeMs())} • Terpakai ${formatClock(manager.consumedTimeMs())} • Sisa ${formatClock(manager.remainingTimeMs())}\n" +
+"$mode • ${manager.completedSearchCount()} analisis selesai$allocation"
 }
 private fun formatClock(milliseconds: Long): String {
 val seconds = milliseconds.coerceAtLeast(0L) / 1_000L
@@ -692,7 +675,7 @@ else super.onBackPressed()
 }
 override fun onDestroy() {
 generation++
-cancelPendingAutoMove(countElapsed = false)
+cancelPendingAutoMove()
 autoMoveHandler.removeCallbacksAndMessages(null)
 if (::engine.isInitialized) engine.close()
 if (::webView.isInitialized) {

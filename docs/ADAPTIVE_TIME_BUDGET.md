@@ -1,58 +1,46 @@
-# Adaptive Auto Move Time Budget
+# Adaptive Auto Move Search Budget
 
 ## Meaning of the budget
 
-The selected value is the maximum accumulated intentional wait introduced by
-the Auto Move scheduler. It does not include Stockfish search time, network
-latency unrelated to the scheduler, or the opponent's thinking time.
+The selected value is the total accumulated Stockfish search time for the
+current Auto Move session. It is not an artificial delay timer. Only the
+engine's measured interval from the UCI `go` command until `bestmove` is charged;
+WebView startup, UI scheduling, and the opponent's thinking time are excluded.
 
-A zero-minute budget means immediate scheduling. A positive budget is consumed
-only by elapsed time between scheduling and dispatch/cancellation. Every
-recording is clamped to the remaining allowance.
+A zero-minute budget selects Fast mode: Stockfish receives a short 90 ms search
+window and the move is dispatched immediately after analysis. When a positive
+budget is exhausted, later positions also fall back to Fast mode rather than
+waiting or becoming stuck.
 
 ## Adaptive allocation
 
-The allocator estimates an engine-action horizon by phase:
+Before each position, the allocator divides the remaining search budget across
+an estimated remaining engine-ply horizon (35 plies when one side is selected,
+70 when both sides are selected). It weights that share using a lightweight
+FEN material heuristic:
 
-- Opening: 10 expected engine actions.
-- Middlegame: 12 expected engine actions.
-- Endgame: 8 expected engine actions.
+- Low-material endgames receive a smaller allocation.
+- Positions with queens and many pieces receive a larger allocation.
+- Other middlegames and open positions receive intermediate allocations.
+- A bounded random factor (0.88–1.13) avoids identical search durations.
+- Human Mode Elo presets scale the allocation modestly; higher target Elo can
+  use more of the available search time.
 
-When Ignore Side is selected, the horizon is doubled because both colors may
-be scheduled by the engine.
+Each search is capped at 12 seconds and never receives more than the remaining
+session budget. Stockfish uses UCI `go movetime`, so its iterative-deepening
+search can reach a deeper result when the allocated window is longer. The
+engine's existing UCI parser recognizes both centipawn and mate scores.
 
-The expected phase weights are 0.85 for opening, 1.0 for middlegame, and 1.15
-for endgame. The allocator divides the *current remaining budget* by the
-weighted remaining horizon and selects the current phase's weighted share.
-A bounded 5% jitter avoids identical delays; every next move is recalculated
-from the actual remaining budget, not from a pre-generated random schedule.
+## Limits
 
-The phase detector uses FEN material counts and the fullmove number as a
-heuristic. It is not a chess evaluation function and cannot predict checkmate.
-Detected phases only move forward during one manager lifetime to prevent
-material changes or promotions from oscillating the estimate backwards.
+The FEN heuristic estimates broad position complexity; it does not prove that a
+position is tactically difficult, predict a forced mate, or guarantee finding
+checkmate within the selected budget. A forced-mate search may require much
+more time than the budget allows. The random factor changes search duration,
+not move legality or chess rules.
 
-## Safety properties
-
-- No single scheduled delay is greater than 30 seconds.
-- No requested delay is greater than the current remaining budget.
-- Actual elapsed wait, including cancelled waits, is recorded.
-- Previewing an active wait for the UI does not mutate accounting.
-- Timer callbacks re-check elapsed time before dispatch.
-- Position and scheduler-generation checks remain in place.
-
-The manager is recreated using the existing Activity lifecycle/settings behavior.
-No separate game-session manager is introduced. A navigation or explicit budget
-change therefore starts a new manager, consistent with the existing behavior.
-
-## Known limits
-
-The horizon is a planning estimate, not a prediction of the exact number of
-moves to mate. If a game lasts longer than estimated, the remaining budget is
-rebalanced and may eventually reach zero; subsequent moves then have no
-intentional delay. If a game ends early, unused budget stays unused.
-
-Android scheduling can wake later than requested under load or while the
-process is backgrounded. The application accounts the measured elapsed wait
-and clamps its recorded consumption, but an OS scheduling pause cannot be
-prevented with millisecond precision.
+Only successful completed engine searches are charged using Stockfish's own
+measured `go`-to-`bestmove` interval. Search requests cancelled by a newer board
+position do not count as completed searches. The budget manager resets when
+Auto Move is enabled, the board page reloads, the side selection changes, or
+the budget preset changes.

@@ -37,7 +37,8 @@ data class EngineAnalysis(
     val depth: Int?,
     val score: String?,
     val principalVariationUci: List<String>,
-    val candidates: List<EngineCandidate> = emptyList()
+    val candidates: List<EngineCandidate> = emptyList(),
+    val searchTimeMs: Long = 0L
 )
 
 sealed interface EngineResult {
@@ -100,6 +101,12 @@ class StockfishEngine(context: Context) : Closeable {
         enqueue(fen, depth = 12, movetimeMs = movetimeMs, validate = true, multiPv = 1, callback = callback)
     }
 
+    /** Time-limited MultiPV search for Elo-based candidate selection. */
+    fun analyzeCandidatesForTime(fen: String, movetimeMs: Long, callback: (EngineResult) -> Unit) {
+        require(movetimeMs in 1L..120_000L) { "Waktu pencarian harus 1–120000 ms." }
+        enqueue(fen, depth = 12, movetimeMs = movetimeMs, validate = true, multiPv = 4, callback = callback)
+    }
+
     /** Use only when the caller has already validated this exact FEN. */
     fun analyzeValidated(fen: String, depth: Int = 12, callback: (EngineResult) -> Unit) {
         enqueue(fen, depth, movetimeMs = null, validate = false, multiPv = 1, callback = callback)
@@ -146,6 +153,8 @@ class StockfishEngine(context: Context) : Closeable {
             return EngineResult.Failure("Analisis digantikan posisi terbaru.")
         }
 
+        var searchStartedAtNanos = 0L
+        var searchElapsedMs = 0L
         return try {
             ensureEngine()
             synchronized(requestLock) {
@@ -155,6 +164,7 @@ class StockfishEngine(context: Context) : Closeable {
                 sendCommand("setoption name MultiPV value $multiPv")
                 sendCommand("position fen $fen")
                 searching = true
+                searchStartedAtNanos = System.nanoTime()
                 if (movetimeMs != null) sendCommand("go movetime $movetimeMs")
                 else sendCommand("go depth $depth")
             }
@@ -196,6 +206,9 @@ class StockfishEngine(context: Context) : Closeable {
                 if (parsedBest != null) {
                     bestMove = parsedBest.first
                     ponder = parsedBest.second
+                    if (searchStartedAtNanos > 0L) {
+                        searchElapsedMs = ((System.nanoTime() - searchStartedAtNanos) / 1_000_000L).coerceAtLeast(0L)
+                    }
                     if (multiPv != 1) sendCommand("setoption name MultiPV value 1")
                     break
                 }
@@ -212,7 +225,8 @@ class StockfishEngine(context: Context) : Closeable {
                     candidatesByRank.values.toList().let { all ->
                         val deepest = all.maxOfOrNull { it.depth }
                         if (deepest == null) emptyList() else all.filter { it.depth == deepest }
-                    }
+                    },
+                    searchTimeMs = searchElapsedMs
                 )
             )
         } catch (exception: Exception) {
