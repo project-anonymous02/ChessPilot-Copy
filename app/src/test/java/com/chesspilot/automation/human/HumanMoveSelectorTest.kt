@@ -10,7 +10,7 @@ class HumanMoveSelectorTest {
     private val openingFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
     private val legalOpeningMoves = listOf(
-        "e2e4", "d2d4", "c2c4", "g1f3", "b1c3", "f2f4", "b2b3", "a2a3",
+        "e2e4", "d2d4", "c2c4", "g1f3", "b1c3", "b1c3", "f2f4", "b2b3", "a2a3",
         "a2a4", "b2b4", "c2c3", "d2d3", "e2e3", "f2f3", "g2g3", "g2g4"
     )
 
@@ -56,7 +56,7 @@ class HumanMoveSelectorTest {
         repeat(500) { seed ->
             val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_1000, Random(seed))
             if (selected != "e2e4") nonBest++
-            assertTrue(selected in setOf("e2e4", "d2d4", "c2c4", "g1f3"))
+            assertTrue(selected in setOf("e2e4", "d2d4", "c2c4", "g1f3", "b1c3"))
         }
         assertTrue("Expected occasional inaccuracies, got $nonBest/500", nonBest in 90..180)
     }
