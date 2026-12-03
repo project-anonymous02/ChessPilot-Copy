@@ -20,6 +20,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.view.ViewGroup
@@ -43,8 +44,10 @@ private lateinit var timeBudgetSpinner: Spinner
 private lateinit var humanEloSpinner: Spinner
 private lateinit var humanModeButton: Button
 private lateinit var budgetStatusView: TextView
+private lateinit var budgetProgressBar: ProgressBar
 private lateinit var overlayRoot: FrameLayout
 private lateinit var controlPanel: LinearLayout
+private lateinit var panelScroll: ScrollView
 private lateinit var floatingLogo: TextView
 private val autoMoveHandler = Handler(Looper.getMainLooper())
 private var autoMoveEnabled = false
@@ -90,15 +93,18 @@ setPadding(dp(14), dp(10), dp(14), dp(12))
 controlPanel = content
 val header = LinearLayout(this).apply {
 orientation = LinearLayout.HORIZONTAL
-setPadding(dp(2), dp(2), dp(2), dp(8))
+setPadding(dp(2), dp(2), dp(2), dp(6))
 gravity = android.view.Gravity.CENTER_VERTICAL
 }
-header.addView(TextView(this).apply {
+val panelDragHandle = TextView(this).apply {
 text = "♞  ChessPilot"
-textSize = 19f
+textSize = 18f
 setTextColor(Color.WHITE)
 setTypeface(null, android.graphics.Typeface.BOLD)
-}, LinearLayout.LayoutParams(0, dp(46), 1f))
+contentDescription = "Geser untuk memindahkan panel ChessPilot"
+setPadding(dp(8), 0, dp(8), 0)
+}
+header.addView(panelDragHandle, LinearLayout.LayoutParams(0, dp(44), 1f))
 autoMoveButton = Button(this).apply {
 text = if (autoMoveEnabled) "Auto Move: ON" else "Auto Move: OFF"
 contentDescription = "Toggle Auto Move"
@@ -187,9 +193,10 @@ applyAutomationSettings()
 }
 }
 overlayRoot.addView(webView, FrameLayout.LayoutParams(-1, -1))
-val panelScroll = ScrollView(this).apply {
+panelScroll = ScrollView(this).apply {
 isFillViewport = false
 clipToPadding = false
+overScrollMode = View.OVER_SCROLL_NEVER
 setBackground(roundedBackground(Color.rgb(20, 29, 40), dp(18)))
 clipToOutline = true
 elevation = dp(12).toFloat()
@@ -197,11 +204,16 @@ addView(content, FrameLayout.LayoutParams(-1, -2))
 }
 val screenWidth = resources.displayMetrics.widthPixels
 val screenHeight = resources.displayMetrics.heightPixels
-val panelWidth = minOf(dp(380), screenWidth - dp(24))
-val panelHeight = (screenHeight * 0.68f).toInt().coerceAtLeast(dp(300))
+val panelWidth = minOf(dp(340), (screenWidth - dp(24)).coerceAtLeast(dp(220)))
+val panelHeight = minOf(
+    dp(360),
+    (screenHeight - dp(24)).coerceAtLeast(dp(180)),
+    maxOf(dp(220), (screenHeight * 0.48f).toInt())
+)
 overlayRoot.addView(panelScroll, FrameLayout.LayoutParams(
 panelWidth, panelHeight, android.view.Gravity.TOP or android.view.Gravity.END
 ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) })
+attachPanelDragGesture(panelDragHandle)
 floatingLogo = TextView(this).apply {
 text = "♞"
 textSize = 27f
@@ -223,11 +235,17 @@ overlayRoot.addOnLayoutChangeListener { _, _, _, right, bottom, _, _, _, _ ->
 floatingLogo.x = floatingLogo.x.coerceIn(0f, (right - floatingLogo.width).coerceAtLeast(0).toFloat())
 floatingLogo.y = floatingLogo.y.coerceIn(0f, (bottom - floatingLogo.height).coerceAtLeast(0).toFloat())
 val updated = panelScroll.layoutParams as FrameLayout.LayoutParams
-updated.width = minOf(dp(380), (right - dp(24)).coerceAtLeast(dp(240)))
-updated.height = (bottom * 0.68f).toInt().coerceAtLeast(dp(300))
+updated.width = minOf(dp(340), (right - dp(24)).coerceAtLeast(dp(220)))
+updated.height = minOf(
+    dp(360),
+    (bottom - dp(24)).coerceAtLeast(dp(180)),
+    maxOf(dp(220), (bottom * 0.48f).toInt())
+)
 panelScroll.layoutParams = updated
+panelScroll.post { clampPanelPosition() }
 }
 setContentView(overlayRoot)
+restorePanelPosition()
 restoreFloatingLogoPosition()
 if (savedInstanceState == null) webView.loadUrl("https://www.chess.com/")
 else webView.restoreState(savedInstanceState)
@@ -359,16 +377,86 @@ setColor(color)
 cornerRadius = radius.toFloat()
 }
 private fun minimizeOverlay() {
-if (!::floatingLogo.isInitialized) return
-overlayRoot.getChildAt(1)?.visibility = View.GONE
+if (!::floatingLogo.isInitialized || !::panelScroll.isInitialized) return
+panelScroll.visibility = View.GONE
 floatingLogo.visibility = View.VISIBLE
 floatingLogo.bringToFront()
 }
 private fun expandOverlay() {
-if (!::floatingLogo.isInitialized) return
-overlayRoot.getChildAt(1)?.visibility = View.VISIBLE
+if (!::floatingLogo.isInitialized || !::panelScroll.isInitialized) return
+panelScroll.visibility = View.VISIBLE
 floatingLogo.visibility = View.GONE
+panelScroll.bringToFront()
 }
+private fun restorePanelPosition() {
+    if (!::panelScroll.isInitialized) return
+    val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
+    panelScroll.post {
+        val defaultX = (overlayRoot.width - panelScroll.width - dp(12)).coerceAtLeast(0).toFloat()
+        val savedX = prefs.getFloat("overlay_panel_x", -1f)
+        val savedY = prefs.getFloat("overlay_panel_y", -1f)
+        panelScroll.x = if (savedX >= 0f) savedX else defaultX
+        panelScroll.y = if (savedY >= 0f) savedY else dp(12).toFloat()
+        clampPanelPosition()
+    }
+}
+
+private fun clampPanelPosition() {
+    if (!::panelScroll.isInitialized || overlayRoot.width <= 0 || overlayRoot.height <= 0) return
+    panelScroll.x = panelScroll.x.coerceIn(
+        0f, (overlayRoot.width - panelScroll.width).coerceAtLeast(0).toFloat()
+    )
+    panelScroll.y = panelScroll.y.coerceIn(
+        0f, (overlayRoot.height - panelScroll.height).coerceAtLeast(0).toFloat()
+    )
+}
+
+private fun attachPanelDragGesture(handle: View) {
+    var downRawX = 0f
+    var downRawY = 0f
+    var startX = 0f
+    var startY = 0f
+    var moved = false
+    val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+    handle.setOnTouchListener { _, event ->
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downRawX = event.rawX
+                downRawY = event.rawY
+                startX = panelScroll.x
+                startY = panelScroll.y
+                moved = false
+                true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - downRawX
+                val dy = event.rawY - downRawY
+                if (!moved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) moved = true
+                if (moved) {
+                    panelScroll.x = (startX + dx).coerceIn(
+                        0f, (overlayRoot.width - panelScroll.width).coerceAtLeast(0).toFloat()
+                    )
+                    panelScroll.y = (startY + dy).coerceIn(
+                        0f, (overlayRoot.height - panelScroll.height).coerceAtLeast(0).toFloat()
+                    )
+                }
+                true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (moved) {
+                    getSharedPreferences("chesspilot_preferences", MODE_PRIVATE).edit()
+                        .putFloat("overlay_panel_x", panelScroll.x)
+                        .putFloat("overlay_panel_y", panelScroll.y)
+                        .apply()
+                }
+                true
+            }
+            MotionEvent.ACTION_CANCEL -> true
+            else -> true
+        }
+    }
+}
+
 private fun restoreFloatingLogoPosition() {
 val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
 floatingLogo.post {
@@ -472,6 +560,17 @@ setTextColor(Color.rgb(190, 205, 218))
 setPadding(dp(4), dp(4), dp(4), dp(6))
 }
 panel.addView(budgetStatusView)
+budgetProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+    max = 1_000
+    progress = 0
+    progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(88, 174, 190))
+    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(48, 61, 74))
+    contentDescription = "Pemakaian budget pencarian engine"
+}
+panel.addView(budgetProgressBar, LinearLayout.LayoutParams(-1, dp(4)).apply {
+    topMargin = dp(2)
+    bottomMargin = dp(8)
+})
 root.addView(panel)
 updateBudgetStatus()
 sideSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -632,8 +731,17 @@ private fun updateBudgetStatus() {
 if (!::budgetStatusView.isInitialized) return
 val manager = searchBudgetManager
 if (!autoMoveEnabled || manager == null) {
-budgetStatusView.text = "Search budget ${formatClock(timeBudgetSeconds * 1_000L)} • Auto Move OFF"
-return
+    budgetStatusView.text = "Search budget ${formatClock(timeBudgetSeconds * 1_000L)} • Auto Move OFF"
+    if (::budgetProgressBar.isInitialized) budgetProgressBar.progress = 0
+    return
+}
+val total = manager.totalTimeMs()
+val consumed = manager.consumedTimeMs()
+if (::budgetProgressBar.isInitialized) {
+    budgetProgressBar.progress = if (total > 0L) {
+        ((consumed.toDouble() / total.toDouble()) * budgetProgressBar.max)
+            .toInt().coerceIn(0, budgetProgressBar.max)
+    } else 0
 }
 val decision = manager.lastDecision()
 val allocation = decision?.let { " • Alokasi ${formatDelay(it.searchTimeMs)} (${it.complexity})" }.orEmpty()
