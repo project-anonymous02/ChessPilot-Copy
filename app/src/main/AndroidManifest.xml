@@ -10,6 +10,9 @@
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
+            android:name="com.chesspilot.ReviewGameActivity"
+            android:exported="false" />
+        <activity
             android:name="com.chesspilot.TimedSolverActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />

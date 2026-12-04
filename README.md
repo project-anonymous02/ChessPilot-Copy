@@ -15,7 +15,7 @@ ChessPilot is an Android chess training companion for Chess.com, using the local
 - Configurable total time budget allocates a delay per move. The scheduler checks that the position and side-to-move are still current before submitting; a 0-second budget means submit immediately after analysis completes.
 - Human Mode can select training profiles **100 / 1000 / 2000 / 3000 / Stockfish**. It is active only while Auto Move is ON; Elo presets are approximations for training, not calibrated ratings.
 - Auto Move skips incomplete-FEN positions and promotions that require manual piece selection instead of blindly submitting them.
-- A separate local **Timed Solver** runs Stockfish against itself on a local board with an adaptive overall time budget and pause/resume/stop controls. It does not submit moves to Chess.com.
+- **Auto Move 3.0 • Local Lab** runs a local Stockfish-vs-profile simulation with six position-derived phases, a complexity-aware search budget, structured mate analysis, event lifecycle, move-quality estimates, and pause/resume/stop controls. Its computation budget charges measured Stockfish search time; special local event playback has a separate clock. It does not submit moves to Chess.com.
 
 ## Fair play
 Auto Move is disabled by default. Use engine assistance only in permitted practice, bot, or training contexts. Do not use engine recommendations or automated moves during live games against human opponents; this can violate Chess.com Fair Play rules and lead to account sanctions. The user remains responsible for following the applicable platform rules.
@@ -24,7 +24,9 @@ Auto Move is disabled by default. Use engine assistance only in permitted practi
 - DOM fallback analysis cannot recover game-history metadata. Its results may miss castling or en-passant options and are marked as estimates; prefer a complete Chess.com FEN for accurate analysis.
 - Screenshot/vision recognition is not implemented.
 - PGN parsing/replay exists in the chess core but is not yet wired into a user-facing import/replay flow.
-- Completed-game detection is not implemented.
+- Completed-game detection for Chess.com is not inferred from resignation/timeout UI alone; terminal chess positions are validated from board state.
+- Auto Move 3.0 phase and complexity classifiers are deterministic heuristics, not chess-theoretic proofs. Human Mode benchmark output is not certified Elo calibration.
+- Cancelled Stockfish searches do not currently report partial elapsed time to the computation ledger; only completed search time is charged.
 - Automated move submission depends on Chess.com's current board DOM/input behavior and still requires physical Android WebView testing across supported device/WebView versions. Promotion is intentionally left for manual selection.
 - Stockfish Worker execution also requires physical Android device runtime verification; CI does not replace this test.
 

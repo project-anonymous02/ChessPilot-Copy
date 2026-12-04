@@ -16,3 +16,7 @@ ChessPilot downloads the unmodified browser/WebAssembly build of Stockfish.js 19
 The engine runs offline in a dedicated single-threaded Web Worker. It communicates with the Kotlin adapter only through UCI text commands and output lines. The lite network is smaller and weaker than the full Stockfish network. The single-threaded build does not require cross-origin isolation or `SharedArrayBuffer`.
 
 The exact corresponding source is available from the upstream project and the pinned npm package version above. Stockfish.js is distributed under GPL-3.0; comply with its source and redistribution requirements when distributing the APK.
+
+## Lichess Chess Openings Catalog
+
+`app/src/main/assets/openings/opening_catalog.json.gz` contains opening names, ECO codes, and PGN-derived UCI/FEN position paths from `lichess-org/chess-openings` (https://github.com/lichess-org/chess-openings). The source dataset is dedicated to the public domain under CC0 1.0. Strategic descriptions are ChessPilot-authored family-level metadata and are not part of the Lichess dataset.

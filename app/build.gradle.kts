@@ -6,9 +6,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val generatedOpeningVariationAssets = layout.buildDirectory.dir("generated/assets/opening_variation")
+
 android {
     namespace = "com.natapilot.app"
     compileSdk = 35
+
+    sourceSets.getByName("main").assets.srcDir(generatedOpeningVariationAssets)
 
     defaultConfig {
         applicationId = "com.natapilot.app"
@@ -65,8 +69,18 @@ val downloadStockfishLite by tasks.registering {
     }
 }
 
+val generateOpeningVariations by tasks.registering {
+    val catalog = layout.projectDirectory.file("src/main/assets/openings/opening_catalog.json.gz")
+    val destination = generatedOpeningVariationAssets.get().asFile
+    inputs.file(catalog)
+    outputs.dir(destination)
+    doLast {
+        OpeningVariationGenerator.generate(catalog.asFile, destination)
+    }
+}
+
 tasks.named("preBuild").configure {
-    dependsOn(downloadStockfishLite)
+    dependsOn(downloadStockfishLite, generateOpeningVariations)
 }
 
 dependencies {

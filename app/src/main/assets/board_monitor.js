@@ -3,6 +3,7 @@
   window.__chessPilotMonitorInstalled = true;
   const TOKEN = "__CP_TOKEN__";
   const notify = (s) => { try { window.ChessPilotNative.onMonitorStatus(s, TOKEN); } catch (_) {} };
+  const notifyGameCandidate = (state) => { try { window.ChessPilotNative.onGameStateCandidate(state.fen, !!state.metadataComplete, TOKEN); } catch (_) {} };
 
   let cachedBoard=null;
   function boardElement() {
@@ -264,6 +265,7 @@
       retryCount=0;
       retryAfter=0;
     }
+    if (stable >= 3 && state.metadataComplete) notifyGameCandidate(state);
     // A different in-flight request must be superseded even when this position
     // matches the last successful one (for example A → B → A before B completes).
     if (stable<2 || pendingKey===key || (sentKey===key && !pendingKey) || Date.now()<retryAfter) return;
