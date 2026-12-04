@@ -912,6 +912,533 @@ private fun parseReviewScore(raw: String): com.chesspilot.engine.EngineScore? {
 
 private fun fenToPly(fen: String): Int {
     val fields = fen.trim().split(Regex("\\s+"))
-    val fullmove = fields.getOrNull(
-... (output truncated, full output saved to: /mnt/files/.composio/output/bash_poem_stdout.txt)
-Run 'cat /mnt/files/.composio/output/bash_poem_stdout.txt' to view the full output, or use 'head -n 100 /mnt/files/.composio/output/bash_poem_stdout.txt' / 'tail -n 100 /mnt/files/.composio/output/bash_poem_stdout.txt' to view parts of it.
+    val fullmove = fields.getOrNull(5)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val blackToMove = fields.getOrNull(1) == "b"
+    return ((fullmove - 1) * 2 + if (blackToMove) 1 else 0).coerceAtLeast(0)
+}
+
+private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
+    val progress = adaptiveOpeningEngine.evaluatePosition(fen, gamePly)
+    if (gamePly == 0) lastActualOpeningMatch = null
+    val actualNow = if (gamePly > 0) adaptiveOpeningEngine.identifyActualOpening(fen, gamePly) else null
+    if (actualNow != null) lastActualOpeningMatch = actualNow
+    val actual = actualNow ?: lastActualOpeningMatch
+    val selected = progress.selected
+    val previousOpening = gameId?.let { id -> gameRecorder.games().firstOrNull { it.id == id }?.opening }
+    val syncKey = listOf(fen, selected?.id.orEmpty(), progress.state.name, progress.manuallyCancelled.toString(), humanModeEnabled.toString(), humanEloProfile.name).joinToString("|")
+    if (syncKey == lastOpeningSyncKey) {
+        updateOpeningButton()
+        return
+    }
+    lastOpeningSyncKey = syncKey
+    val metadata = RecordedOpeningMetadata(
+        selectedOpeningId = selected?.id,
+        selectedOpeningName = selected?.name,
+        actualOpeningName = actual?.entry?.name ?: previousOpening?.actualOpeningName,
+        eco = actual?.entry?.eco ?: previousOpening?.eco,
+        variation = actual?.entry?.name?.substringAfter(":", "")?.takeIf(String::isNotBlank) ?: previousOpening?.variation,
+        state = progress.state.name,
+        lastMatchingPly = progress.lastMatchingPly,
+        manuallyCancelled = progress.manuallyCancelled
+    )
+    if (gameId != null) {
+        gameRecorder.updateGameMetadata(
+            gameId,
+            humanModeElo = if (humanModeEnabled) humanEloProfile.label else "Stockfish",
+            opening = metadata
+        )
+    }
+    updateOpeningButton()
+}
+
+private fun statusOrDeferOpeningError(message: String) {
+    openingCatalogError = message
+    if (::status.isInitialized) status.text = "Opening catalog gagal: $message"
+}
+
+private fun updateOpeningButton() {
+    if (!::openingButton.isInitialized) return
+    val selected = selectedOpening
+    val state = adaptiveOpeningEngine.progress().state
+    openingButton.text = when {
+        !openingCatalogReady && openingCatalogError != null -> "Pilih Opening: gagal dimuat • ketuk untuk coba lagi"
+        !openingCatalogReady -> "Pilih Opening: memuat katalog…"
+        selected == null -> "Pilih Opening: No Opening"
+        state == OpeningState.CANCELLED -> "Opening: Cancelled • ${selected.name}"
+        else -> "Opening: ${selected.name} • ${state.name}"
+    }
+}
+
+private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
+    if (!openingCatalogReady) {
+        if (::status.isInitialized) status.text = "Opening catalog sedang dimuat di background…"
+        Thread {
+            val loaded = runCatching { openingRepository.all() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                loaded.onSuccess {
+                    openingCatalogReady = it.isNotEmpty()
+                    openingCatalogError = if (openingCatalogReady) null else "katalog kosong"
+                    updateOpeningButton()
+                    if (openingCatalogReady) showOpeningPicker(prefs)
+                    else statusOrDeferOpeningError("katalog tidak berisi opening")
+                }.onFailure { error ->
+                    statusOrDeferOpeningError(error.message ?: error.javaClass.simpleName)
+                    updateOpeningButton()
+                }
+            }
+        }.start()
+        return
+    }
+    val container = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(8), dp(16), dp(4))
+    }
+    val search = EditText(this).apply {
+        hint = "Cari nama opening, variasi, atau ECO…"
+        isSingleLine = true
+        setText(selectedOpening?.name.orEmpty())
+    }
+    val list = ListView(this)
+    container.addView(search, LinearLayout.LayoutParams(-1, dp(48)))
+    container.addView(list, LinearLayout.LayoutParams(-1, dp(380)))
+    var results = emptyList<OpeningEntry>()
+    val adapter = object : ArrayAdapter<OpeningEntry>(this, android.R.layout.simple_list_item_2, android.R.id.text1, mutableListOf()) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = super.getView(position, convertView, parent)
+            val entry = getItem(position) ?: return row
+            row.findViewById<TextView>(android.R.id.text1).apply {
+                text = entry.name
+                setTextColor(Color.WHITE)
+                textSize = 14f
+            }
+            row.findViewById<TextView>(android.R.id.text2).apply {
+                text = "${entry.eco} • ${entry.playingStyle} • kompleksitas ${entry.complexity}/5"
+                setTextColor(Color.rgb(166, 184, 199))
+                textSize = 11f
+            }
+            row.setBackgroundColor(Color.rgb(31, 43, 57))
+            return row
+        }
+    }
+    list.adapter = adapter
+    fun refresh(query: String) {
+        results = openingRepository.search(query, limit = 180)
+        adapter.clear()
+        adapter.addAll(results)
+        adapter.notifyDataSetChanged()
+    }
+    refresh(search.text.toString())
+    search.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refresh(s?.toString().orEmpty())
+        override fun afterTextChanged(s: Editable?) = Unit
+    })
+    val dialog = AlertDialog.Builder(this)
+        .setTitle("Pilih Opening")
+        .setView(container)
+        .setNeutralButton("Batalkan Opening", null)
+        .setNegativeButton("No Opening", null)
+        .setPositiveButton("Tutup", null)
+        .create()
+    list.setOnItemClickListener { _, _, position, _ ->
+        val entry = results.getOrNull(position) ?: return@setOnItemClickListener
+        showOpeningDetails(entry) {
+            cancelPendingAutoMove()
+            selectedOpening = entry
+            adaptiveOpeningEngine.select(entry)
+            status.text = "Menyiapkan repertoire ${entry.name} di background…"
+            Thread {
+                val prepared = openingRepository.prepareRepertoire(entry)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && selectedOpening?.id == entry.id) {
+                        status.text = "Repertoire siap • $prepared jalur tervalidasi"
+                        reanalyzeLatestPosition()
+                    }
+                }
+            }.start()
+            prefs.edit()
+                .putString("selected_opening_id", entry.id)
+                .putBoolean("opening_manually_cancelled", false)
+                .apply()
+            updateOpeningButton()
+            dialog.dismiss()
+            status.text = "Repertoire dipilih: ${entry.name}. Engine akan mengikuti jalur yang cocok dengan posisi aktual."
+            if (autoMoveEnabled) reanalyzeLatestPosition()
+        }
+    }
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = selectedOpening != null
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            cancelPendingAutoMove()
+            cancelEventPlayback()
+            adaptiveOpeningEngine.clear()
+            selectedOpening = null
+            lastOpeningSyncKey = ""
+            lastActualOpeningMatch = null
+            prefs.edit().remove("selected_opening_id").putBoolean("opening_manually_cancelled", false).apply()
+            updateOpeningButton()
+            dialog.dismiss()
+            status.text = "No Opening dipilih. Engine kembali menggunakan pencarian normal."
+            if (autoMoveEnabled) reanalyzeLatestPosition()
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            cancelPendingAutoMove()
+            cancelEventPlayback()
+            adaptiveOpeningEngine.cancel()
+            prefs.edit().putBoolean("opening_manually_cancelled", true).apply()
+            updateOpeningButton()
+            dialog.dismiss()
+            status.text = "Opening dibatalkan. Human Mode Elo dan Engine Search Budget tidak diubah."
+            if (autoMoveEnabled) reanalyzeLatestPosition()
+        }
+    }
+    dialog.show()
+}
+
+private fun showOpeningDetails(entry: OpeningEntry, onSelect: () -> Unit) {
+    val message = buildString {
+        append("ECO: ${entry.eco}\n")
+        append("Sisi: ${entry.side}\n")
+        append("Gaya: ${entry.playingStyle}\n")
+        append("Kompleksitas: ${entry.complexity}/5\n\n")
+        append("${entry.description}\n\n")
+        append("Kekuatan\n• ${entry.strengths.joinToString("\n• ")}\n\n")
+        append("Kelemahan\n• ${entry.weaknesses.joinToString("\n• ")}\n\n")
+        append("Tujuan strategis\n• ${entry.strategicGoals.joinToString("\n• ")}\n\n")
+        append("Posisi umum: ${entry.typicalPositions}\n")
+        append("Cocok untuk: ${entry.recommendedFor}")
+    }
+    AlertDialog.Builder(this)
+        .setTitle(entry.name)
+        .setMessage(message)
+        .setPositiveButton("Pilih Opening") { _, _ -> onSelect() }
+        .setNegativeButton("Kembali", null)
+        .show()
+}
+
+private fun intelligenceProfile(): HumanEloProfile =
+    if (humanModeEnabled) humanEloProfile else HumanEloProfile.STOCKFISH
+
+private fun intelligenceSummary(): String {
+    val state = latestAutoMove3State ?: return "Intelligence menunggu analisis"
+    val phase = state.phase?.phase?.label ?: "fase —"
+    val complexity = state.complexity?.category?.name ?: "kompleksitas —"
+    val event = state.events.lastOrNull { it.status != com.chesspilot.intelligence.ThinkingEventStatus.REJECTED }
+        ?.let { "event ${it.type.name}" }
+    val history = "${state.phaseHistory.size} transisi fase"
+    val benchmarkSamples = state.benchmark.phases.values.sumOf { it.samples }
+    val benchmark = "benchmark $benchmarkSamples samples${if (state.benchmark.calibrated) " • calibrated" else " • belum terkalibrasi"}"
+    return listOfNotNull(phase, complexity, history, benchmark, event).joinToString(" • ")
+}
+
+private fun updateHumanModeButton() {
+if (!::humanModeButton.isInitialized) return
+humanModeButton.text = if (humanModeEnabled) {
+"Human Mode: ON" + if (autoMoveEnabled) " • Aktif" else " • menunggu Auto Move"
+} else "Human Mode: OFF"
+humanModeButton.backgroundTintList = android.content.res.ColorStateList.valueOf(
+if (humanModeEnabled) Color.rgb(42, 105, 145) else Color.rgb(75, 85, 99)
+)
+}
+private fun styledSpinnerAdapter(items: List<String>): ArrayAdapter<String> =
+object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+return (super.getView(position, convertView, parent) as TextView).apply {
+setTextColor(Color.WHITE)
+textSize = 13f
+setPadding(dp(8), 0, dp(8), 0)
+}
+}
+override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+return (super.getDropDownView(position, convertView, parent) as TextView).apply {
+setTextColor(Color.WHITE)
+setBackgroundColor(Color.rgb(31, 43, 57))
+setPadding(dp(12), dp(10), dp(12), dp(10))
+}
+}
+}.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+private fun selectorRow(labelText: String, spinner: Spinner): LinearLayout = LinearLayout(this).apply {
+orientation = LinearLayout.HORIZONTAL
+gravity = android.view.Gravity.CENTER_VERTICAL
+addView(TextView(this@ChessComActivity).apply {
+text = labelText
+textSize = 12f
+setTextColor(Color.rgb(220, 228, 236))
+}, LinearLayout.LayoutParams(dp(132), dp(42)))
+addView(spinner, LinearLayout.LayoutParams(0, dp(44), 1f))
+}
+private fun setAutoMoveEnabled(enabled: Boolean) {
+cancelPendingAutoMove()
+cancelEventPlayback()
+autoMoveEnabled = enabled
+searchBudgetManager = if (enabled) newSearchBudgetManager() else null
+intelligenceGameId = java.util.UUID.randomUUID().toString()
+autoMove3Coordinator = AutoMove3Coordinator(intelligenceGameId, intelligenceProfile())
+latestAutoMove3State = null
+pendingSearchRecoveryFen = null
+pendingPlayedMoveBeforeFen = null
+pendingPlayedMoveUci = null
+lastIntelligenceFullmove = 0
+autoMoveHandler.removeCallbacks(budgetUiRunnable)
+if (enabled) autoMoveHandler.post(budgetUiRunnable)
+updateBudgetStatus()
+getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
+.edit().putBoolean("auto_move_enabled", enabled).apply()
+autoMoveButton.text = if (enabled) "Auto Move 3.0: ON" else "Auto Move 3.0: OFF"
+autoMoveButton.backgroundTintList = android.content.res.ColorStateList.valueOf(
+if (enabled) Color.rgb(25, 135, 84) else Color.rgb(75, 85, 99)
+)
+updateHumanModeButton()
+status.text = if (enabled) {
+"Auto Move aktif • menunggu giliran yang dipilih dan time budget."
+} else {
+"Auto Move nonaktif • analisis dan panah tetap tersedia"
+}
+applyAutomationSettings()
+if (enabled) reanalyzeLatestPosition()
+}
+private fun applyAutomationSettings() {
+if (!::webView.isInitialized) return
+val side = JSONObject.quote(selectedSide.preferenceValue)
+webView.evaluateJavascript(
+"window.ChessPilotAutomation && window.ChessPilotAutomation.setSide($side)", null
+)
+webView.evaluateJavascript(
+"window.ChessPilotAutomation && window.ChessPilotAutomation.setEnabled($autoMoveEnabled)", null
+)
+}
+private fun reanalyzeLatestPosition() {
+val payload = latestBoardPayload ?: return
+pendingPositionKey = ""
+lastPositionKey = ""
+handleBoardState(payload)
+}
+private fun newSearchBudgetManager() = AdaptiveSearchBudgetManager(
+timeBudgetSeconds * 1_000L,
+expectedPlies = if (selectedSide == AutoMoveSide.IGNORE) 70 else 35
+)
+private fun scheduleAutoMove(fen: String, move: String) {
+cancelPendingAutoMove()
+val from = move.substring(0, 2)
+val to = move.substring(2, 4)
+val scheduleToken = autoMoveScheduleGeneration
+pendingAutoMoveFen = fen
+val runnable = object : Runnable {
+override fun run() {
+if (scheduleToken != autoMoveScheduleGeneration) return
+pendingAutoMoveRunnable = null
+pendingAutoMoveFen = null
+updateBudgetStatus()
+if (!autoMoveEnabled || isFinishing || isDestroyed) return
+if (latestBoardFen != fen || !AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)) {
+status.text = "Auto Move dibatalkan: posisi atau giliran sudah berubah."
+return
+}
+val script = "window.ChessPilotAutomation && window.ChessPilotAutomation.play(" +
+JSONObject.quote(fen) + "," + JSONObject.quote(from) + "," +
+JSONObject.quote(to) + ",null)"
+webView.evaluateJavascript(script, null)
+}
+}
+pendingAutoMoveRunnable = runnable
+val decision = searchBudgetManager?.lastDecision()
+status.text = if (decision != null) {
+"Auto Move cepat • Stockfish berpikir ${formatDelay(decision.searchTimeMs)} (${decision.complexity})."
+} else "Auto Move: menjalankan langkah segera."
+autoMoveHandler.post(runnable)
+updateBudgetStatus()
+}
+private fun cancelEventPlayback() {
+    pendingEventPlaybackRunnable?.let(autoMoveHandler::removeCallbacks)
+    pendingEventPlaybackRunnable = null
+    pendingEventId?.let { autoMove3Coordinator?.cancelEvent(it) }
+    pendingEventId = null
+    pendingEventTitle = null
+    pendingEventFen = null
+    eventPlaybackManager.cancel()
+    postEventSearchOverrideMs = null
+    restoreSearchAllocationMs = null
+    updateBudgetStatus()
+}
+
+private fun startEventPlayback(event: ThinkingEvent, fen: String, currentAllocationMs: Long?, token: Int): Boolean {
+    val coordinator = autoMove3Coordinator ?: return false
+    val pending = coordinator.confirmEventForPlayback(event.id) ?: return false
+    val playback = eventPlaybackManager.begin(
+        pending,
+        currentDelayMs = currentAllocationMs ?: 0L,
+        remainingBudgetMs = searchBudgetManager?.remainingTimeMs()
+    )
+        ?: run { coordinator.cancelEvent(pending.id); return false }
+    coordinator.markEventPlaying(pending.id)
+    pendingEventId = pending.id
+    pendingEventTitle = eventTitle(pending.type)
+    pendingEventFen = fen
+    if (restoreSearchAllocationMs == null) restoreSearchAllocationMs = currentAllocationMs
+    status.text = "${pendingEventTitle} • berpikir ${formatDelay(playback.remainingMs)} • alokasi ${currentAllocationMs ?: 0L}ms disimpan"
+    updateBudgetStatus()
+    scheduleEventPlaybackContinuation(token, playback.remainingMs)
+    return true
+}
+
+private fun eventTitle(type: ThinkingEventType): String = when (type) {
+    ThinkingEventType.BRILLIANT_MOVE -> "FOUND_BRILLIANT"
+    ThinkingEventType.UNEXPECTED_MOVE -> "UNEXPECTED_MOVE"
+    ThinkingEventType.CRITICAL_POSITION -> "CRITICAL_POSITION"
+    ThinkingEventType.FORCED_MATE -> "FORCED_MATE"
+    ThinkingEventType.TACTICAL_OPPORTUNITY -> "TACTICAL_OPPORTUNITY"
+    else -> type.name
+}
+
+private fun scheduleEventPlaybackContinuation(token: Int, delayMs: Long) {
+    val runnable = object : Runnable {
+        override fun run() {
+            if (token != generation || isFinishing || isDestroyed) return
+            val playback = eventPlaybackManager.completeIfElapsed()
+            if (playback.activeEventId != null) {
+                pendingEventPlaybackRunnable = this
+                autoMoveHandler.postDelayed(this, minOf(250L, playback.remainingMs.coerceAtLeast(1L)))
+                updateBudgetStatus()
+                return
+            }
+            pendingEventId?.let { autoMove3Coordinator?.completeEvent(it) }
+            val completedEventTitle = pendingEventTitle ?: "Thinking event"
+            pendingEventId = null
+            pendingEventTitle = null
+            pendingEventFen = null
+            pendingEventPlaybackRunnable = null
+            postEventSearchOverrideMs = 1_500L
+            status.text = "${completedEventTitle} selesai • analisis dilanjutkan; alokasi sebelumnya dipulihkan."
+            updateBudgetStatus()
+            reanalyzeLatestPosition()
+        }
+    }
+    pendingEventPlaybackRunnable = runnable
+    autoMoveHandler.postDelayed(runnable, minOf(250L, delayMs.coerceAtLeast(1L)))
+}
+
+private fun cancelPendingAutoMove() {
+autoMoveScheduleGeneration++
+pendingAutoMoveRunnable?.let { autoMoveHandler.removeCallbacks(it) }
+pendingAutoMoveRunnable = null
+pendingAutoMoveFen = null
+updateBudgetStatus()
+}
+private fun updateBudgetStatus() {
+if (!::budgetStatusView.isInitialized) return
+val manager = searchBudgetManager
+if (!autoMoveEnabled || manager == null) {
+    budgetStatusView.text = "Search budget ${formatClock(timeBudgetSeconds * 1_000L)} • Auto Move OFF\n${intelligenceSummary()}"
+    if (::budgetProgressBar.isInitialized) budgetProgressBar.progress = 0
+    return
+}
+val total = manager.totalTimeMs()
+val consumed = manager.consumedTimeMs()
+if (::budgetProgressBar.isInitialized) {
+    budgetProgressBar.progress = if (total > 0L) {
+        ((consumed.toDouble() / total.toDouble()) * budgetProgressBar.max)
+            .toInt().coerceIn(0, budgetProgressBar.max)
+    } else 0
+}
+val decision = manager.lastDecision()
+val allocation = decision?.let { " • Alokasi ${formatDelay(it.searchTimeMs)} (${it.complexity})" }.orEmpty()
+val mode = if (manager.isFastMode()) "Fast mode" else "Adaptive search"
+val playback = eventPlaybackManager.snapshot()
+val playbackSummary = if (playback.activeEventId != null) "\nEvent playback • sisa ${formatClock(playback.remainingMs)}" else ""
+budgetStatusView.text =
+"Search ${formatClock(manager.totalTimeMs())} • Terpakai ${formatClock(manager.consumedTimeMs())} • Sisa ${formatClock(manager.remainingTimeMs())}\n" +
+"$mode • ${manager.completedSearchCount()} analisis selesai$allocation$playbackSummary\n${intelligenceSummary()}"
+}
+private fun formatClock(milliseconds: Long): String {
+val seconds = milliseconds.coerceAtLeast(0L) / 1_000L
+return String.format(java.util.Locale.US, "%02d:%02d", seconds / 60L, seconds % 60L)
+}
+private fun formatDelay(milliseconds: Long): String {
+val seconds = (milliseconds.coerceAtLeast(0L) + 999L) / 1_000L
+return if (seconds < 60L) "$seconds detik" else "${seconds / 60L} menit ${seconds % 60L} detik"
+}
+private fun showFairPlayNotice() {
+val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
+if (prefs.getBoolean("live_analysis_notice_acknowledged", false)) return
+android.app.AlertDialog.Builder(this)
+.setTitle("Peringatan Fair Play")
+.setMessage("ChessPilot membaca posisi papan Chess.com, menganalisisnya dengan Stockfish, dan jika Auto Move diaktifkan akan mengirim langkah ke papan secara otomatis. Bantuan engine saat bermain dapat melanggar aturan Fair Play Chess.com dan berisiko menyebabkan sanksi akun. ChessPilot tidak bertanggung jawab atas konsekuensi penggunaan fitur ini; pengguna tetap bertanggung jawab memahami dan mematuhi aturan sebelum melanjutkan.")
+.setCancelable(false)
+.setPositiveButton("Saya mengerti") { dialog, _ ->
+prefs.edit().putBoolean("live_analysis_notice_acknowledged", true).apply()
+dialog.dismiss()
+}
+.show()
+}
+override fun onPause() {
+    generation++
+    pendingEventPlaybackRunnable?.let(autoMoveHandler::removeCallbacks)
+    pendingEventPlaybackRunnable = null
+    if (eventPlaybackManager.snapshot().activeEventId != null) eventPlaybackManager.pause()
+    updateBudgetStatus()
+    autoMoveHandler.removeCallbacks(budgetUiRunnable)
+    cancelPendingAutoMove()
+    if (::engine.isInitialized) {
+        engine.stop()
+        val interruptedMs = engine.consumeInterruptedSearchTimeMs()
+        if (interruptedMs > 0L) searchBudgetManager?.recordSearchTime(interruptedMs)
+    }
+    super.onPause()
+}
+
+override fun onResume() {
+    super.onResume()
+    if (eventPlaybackManager.snapshot().activeEventId != null) {
+        val playback = eventPlaybackManager.resume()
+        scheduleEventPlaybackContinuation(generation, playback.remainingMs)
+    } else if (autoMoveEnabled && latestBoardPayload != null && !isFinishing && !isDestroyed) {
+        reanalyzeLatestPosition()
+    }
+    if (autoMoveEnabled) autoMoveHandler.post(budgetUiRunnable)
+}
+
+override fun onSaveInstanceState(outState: Bundle) {
+webView.saveState(outState)
+super.onSaveInstanceState(outState)
+}
+@Deprecated("Deprecated in Android")
+override fun onBackPressed() {
+if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+else super.onBackPressed()
+}
+override fun onDestroy() {
+generation++
+cancelPendingAutoMove()
+cancelEventPlayback()
+autoMoveHandler.removeCallbacksAndMessages(null)
+if (::engine.isInitialized) engine.close()
+if (::webView.isInitialized) {
+webView.stopLoading()
+webView.removeJavascriptInterface("ChessPilotNative")
+webView.webChromeClient = null
+webView.webViewClient = WebViewClient()
+webView.destroy()
+}
+super.onDestroy()
+}
+private fun loadBoardMonitorScript(): String =
+assets.open("board_monitor.js").bufferedReader().use { it.readText() }
+.replace("__CP_TOKEN__", bridgeToken)
+private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+private data class BudgetOption(val label: String, val seconds: Int)
+private companion object {
+private const val OPPONENT_PREVIEW_MS = 120L
+private val TIME_BUDGET_OPTIONS = listOf(
+BudgetOption("0 menit", 0),
+BudgetOption("30 detik", 30),
+BudgetOption("1 menit", 60),
+BudgetOption("3 menit", 180),
+BudgetOption("5 menit", 300),
+BudgetOption("10 menit", 600),
+BudgetOption("15 menit", 900),
+BudgetOption("20 menit", 1_200),
+BudgetOption("30 menit", 1_800)
+)
+}
+}
