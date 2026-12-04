@@ -6,13 +6,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val generatedOpeningAssetsRoot = layout.buildDirectory.dir("generated/assets")
 val generatedOpeningVariationAssets = layout.buildDirectory.dir("generated/assets/opening_variation")
 
 android {
     namespace = "com.natapilot.app"
     compileSdk = 35
 
-    sourceSets.getByName("main").assets.srcDir(generatedOpeningVariationAssets)
+    sourceSets.getByName("main").assets.srcDir(generatedOpeningAssetsRoot)
 
     defaultConfig {
         applicationId = "com.natapilot.app"
