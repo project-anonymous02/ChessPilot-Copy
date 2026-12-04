@@ -144,8 +144,16 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(reset)
 
+        val reviewGames = Button(this).apply {
+            text = "Review Game"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, ReviewGameActivity::class.java))
+            }
+        }
+        root.addView(reviewGames)
+
         val timedSolver = Button(this).apply {
-            text = "Solver waktu • latihan lokal"
+            text = "Auto Move 3.0 • Local Lab"
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, TimedSolverActivity::class.java))
             }
