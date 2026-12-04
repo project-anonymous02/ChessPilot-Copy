@@ -1,56 +1,92 @@
 package com.chesspilot.automation.human
 
 import com.chesspilot.engine.EngineCandidate
+import com.chesspilot.engine.EngineScore
+import com.chesspilot.engine.ScorePerspective
 import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Side
 import kotlin.random.Random
 
+/** Explains the measurable difficulty signals used by the behavioral selector. */
+data class PositionDifficulty(
+    val legalMoveCount: Int,
+    val candidateScoreSpreadCp: Int,
+    val complexity: Double
+)
+
 /**
- * Chooses only legal moves from the current Stockfish MultiPV set.
- * Lower Elo presets deliberately accept larger centipawn losses; stronger
- * presets progressively narrow the acceptable band and move distribution.
+ * Chooses only legal moves from Stockfish's MultiPV candidates. Profile behavior
+ * is position-aware: the acceptable loss window and suboptimal-choice weights
+ * expand with branching and candidate-score volatility, most strongly at low Elo.
  */
 object HumanMoveSelector {
+    private const val MATE_CP = 100_000
+
     fun select(
         fen: String,
         candidates: List<EngineCandidate>,
         profile: HumanEloProfile,
         random: Random = Random.Default
     ): String? {
+        if (candidates.isEmpty()) return null
         if (profile == HumanEloProfile.STOCKFISH) {
             return candidates.minByOrNull { it.multipv }?.moveUci
         }
 
         val board = runCatching { Board().also { it.loadFromFen(fen) } }.getOrNull() ?: return null
-        val legalMoves = runCatching {
-            board.legalMoves().map { it.toString().lowercase() }.toSet()
-        }.getOrNull() ?: return null
-
+        val legalMoves = runCatching { board.legalMoves().map { it.toString().lowercase() }.toSet() }.getOrNull() ?: return null
         val valid = candidates
-            .filter { it.moveUci.lowercase() in legalMoves && it.scoreCentipawns > -100_000 }
+            .filter { it.moveUci.lowercase() in legalMoves }
             .distinctBy { it.moveUci.lowercase() }
             .sortedBy { it.multipv }
         if (valid.isEmpty()) return null
 
-        // MultiPV rank is the engine's ordering. Use the top available rank as
-        // the baseline instead of trusting a possibly noisy cp tie at shallow depth.
-        val bestScore = valid.first().scoreCentipawns
-        val eligible = valid.filter { bestScore - it.scoreCentipawns <= profile.maxCentipawnLoss }
+        val scored = valid.map { candidate -> candidate to scoreFromSideToMove(candidate, board.sideToMove) }
+        val bestScore = scored.maxOf { it.second }
+        val difficulty = analyzeDifficulty(legalMoves.size, scored.map { it.second })
+        val acceptableLoss = (profile.maxCentipawnLoss * (1.0 - profile.complexitySensitivity + profile.complexitySensitivity * difficulty.complexity))
+            .toInt().coerceAtLeast(0)
+        val eligible = scored.filter { (candidate, score) ->
+            candidate.score !is EngineScore.Mate || score >= bestScore - acceptableLoss || score >= MATE_CP - 1_000
+        }.filter { (_, score) -> bestScore - score <= acceptableLoss }
         if (eligible.isEmpty()) return valid.first().moveUci
-        if (profile == HumanEloProfile.ELO_3000 || eligible.size == 1) {
-            return eligible.first().moveUci
-        }
+        if (profile == HumanEloProfile.ELO_3000 && eligible.size == 1) return eligible.first().first.moveUci
 
-        val weights = eligible.map { candidate ->
-            profile.rankWeights.getOrElse(candidate.multipv - 1) { 0 }.coerceAtLeast(0)
+        val weights = eligible.map { (candidate, _) ->
+            val base = profile.rankWeights.getOrElse(candidate.multipv - 1) { 0 }.coerceAtLeast(0)
+            if (candidate.multipv <= 1) base else {
+                val complexityBoost = 1.0 + profile.complexitySensitivity * (difficulty.complexity - 0.5) * 1.8
+                (base * complexityBoost.coerceAtLeast(0.2)).toInt().coerceAtLeast(if (base > 0) 1 else 0)
+            }
         }
-        val totalWeight = weights.sum()
-        if (totalWeight <= 0) return eligible.first().moveUci
-
-        var pick = random.nextInt(totalWeight)
-        eligible.forEachIndexed { index, candidate ->
+        val total = weights.sum()
+        if (total <= 0) return eligible.first().first.moveUci
+        var pick = random.nextInt(total)
+        eligible.forEachIndexed { index, (candidate, _) ->
             pick -= weights[index]
             if (pick < 0) return candidate.moveUci
         }
-        return eligible.first().moveUci
+        return eligible.first().first.moveUci
+    }
+
+    fun analyzeDifficulty(legalMoveCount: Int, candidateScores: List<Int>): PositionDifficulty {
+        val spread = if (candidateScores.size < 2) 0 else (candidateScores.maxOrNull()!! - candidateScores.minOrNull()!!).coerceAtLeast(0)
+        val branching = ((legalMoveCount - 8).coerceAtLeast(0) / 32.0).coerceIn(0.0, 1.0)
+        val volatility = (spread / 700.0).coerceIn(0.0, 1.0)
+        return PositionDifficulty(legalMoveCount, spread, (branching * 0.55 + volatility * 0.45).coerceIn(0.0, 1.0))
+    }
+
+    private fun scoreFromSideToMove(candidate: EngineCandidate, sideToMove: Side): Int {
+        val raw = when (val score = candidate.score) {
+            is EngineScore.Centipawn -> score.value
+            is EngineScore.Mate -> (MATE_CP - score.distance.coerceAtLeast(0)).let { if (score.distance < 0) -it else it }
+            null -> candidate.scoreCentipawns
+        }
+        val perspectiveSign = when (candidate.scorePerspective) {
+            ScorePerspective.SIDE_TO_MOVE -> 1
+            ScorePerspective.WHITE -> if (sideToMove == Side.WHITE) 1 else -1
+            ScorePerspective.BLACK -> if (sideToMove == Side.BLACK) 1 else -1
+        }
+        return raw * perspectiveSign
     }
 }
