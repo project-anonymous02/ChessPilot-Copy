@@ -28,7 +28,9 @@ data class EngineCandidate(
     val multipv: Int,
     val moveUci: String,
     val scoreCentipawns: Int,
-    val depth: Int
+    val depth: Int,
+    val score: EngineScore? = null,
+    val scorePerspective: ScorePerspective = ScorePerspective.SIDE_TO_MOVE
 )
 
 data class EngineAnalysis(
@@ -38,12 +40,17 @@ data class EngineAnalysis(
     val score: String?,
     val principalVariationUci: List<String>,
     val candidates: List<EngineCandidate> = emptyList(),
-    val searchTimeMs: Long = 0L
+    val searchTimeMs: Long = 0L,
+    val scoreDetail: EngineScore? = null,
+    val scorePerspective: ScorePerspective = ScorePerspective.SIDE_TO_MOVE,
+    val selectiveDepth: Int? = null,
+    val nodes: Long? = null,
+    val searchComplete: Boolean = true
 )
 
 sealed interface EngineResult {
     data class Success(val analysis: EngineAnalysis) : EngineResult
-    data class Failure(val reason: String) : EngineResult
+    data class Failure(val reason: String, val searchTimeMs: Long = 0L) : EngineResult
 }
 
 /** Persistent UCI adapter backed by the offline Stockfish.js 19 Lite single-threaded WASM worker. */
@@ -53,6 +60,8 @@ class StockfishEngine(context: Context) : Closeable {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val requestGeneration = AtomicLong(0)
+    private val interruptedSearchMs = AtomicLong(0L)
+    @Volatile private var activeSearchStartedAtNanos = 0L
     private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
     private val requestLock = Any()
     private val outputQueue = LinkedBlockingQueue<String>()
@@ -131,7 +140,7 @@ class StockfishEngine(context: Context) : Closeable {
             if (closed) return
             val requestId = requestGeneration.incrementAndGet()
             executor.queue.clear()
-            if (searching) sendCommand("stop")
+            if (searching) interruptActiveSearch()
             executor.execute {
                 if (closed || requestId != requestGeneration.get()) return@execute
                 val result = runAnalysis(fen, depth, movetimeMs, requestId, validate, multiPv)
@@ -171,12 +180,16 @@ class StockfishEngine(context: Context) : Closeable {
                 sendCommand("position fen $fen")
                 searching = true
                 searchStartedAtNanos = System.nanoTime()
+                activeSearchStartedAtNanos = searchStartedAtNanos
                 if (movetimeMs != null) sendCommand("go movetime $movetimeMs")
                 else sendCommand("go depth $depth")
             }
 
             var latestDepth: Int? = null
             var latestScore: String? = null
+            var latestScoreDetail: EngineScore? = null
+            var latestSelectiveDepth: Int? = null
+            var latestNodes: Long? = null
             var latestPv: List<String> = emptyList()
             var bestMove: String? = null
             var ponder: String? = null
@@ -190,6 +203,9 @@ class StockfishEngine(context: Context) : Closeable {
                         if ((info.depth ?: 0) >= (latestDepth ?: 0) && info.multipv == 1) {
                             latestDepth = info.depth ?: latestDepth
                             latestScore = info.score ?: latestScore
+                            latestScoreDetail = info.engineScore ?: latestScoreDetail
+                            latestSelectiveDepth = info.selectiveDepth ?: latestSelectiveDepth
+                            latestNodes = info.nodes ?: latestNodes
                             if (info.principalVariation.isNotEmpty()) latestPv = info.principalVariation
                         }
                         val candidateMove = info.principalVariation.firstOrNull()
@@ -202,7 +218,9 @@ class StockfishEngine(context: Context) : Closeable {
                                     multipv = info.multipv,
                                     moveUci = candidateMove,
                                     scoreCentipawns = candidateScore,
-                                    depth = candidateDepth
+                                    depth = candidateDepth,
+                                    score = info.engineScore,
+                                    scorePerspective = info.scorePerspective
                                 )
                             }
                         }
@@ -232,14 +250,23 @@ class StockfishEngine(context: Context) : Closeable {
                         val deepest = all.maxOfOrNull { it.depth }
                         if (deepest == null) emptyList() else all.filter { it.depth == deepest }
                     },
-                    searchTimeMs = searchElapsedMs
+                    searchTimeMs = searchElapsedMs,
+                    scoreDetail = latestScoreDetail,
+                    selectiveDepth = latestSelectiveDepth,
+                    nodes = latestNodes
                 )
             )
         } catch (exception: Exception) {
             resetWorker()
-            EngineResult.Failure(exception.message ?: "Analisis Stockfish gagal.")
+            EngineResult.Failure(
+                exception.message ?: "Analisis Stockfish gagal.",
+                if (searchStartedAtNanos > 0L) ((System.nanoTime() - searchStartedAtNanos) / 1_000_000L).coerceAtLeast(0L) else 0L
+            )
         } finally {
-            synchronized(requestLock) { searching = false }
+            synchronized(requestLock) {
+                searching = false
+                if (activeSearchStartedAtNanos == searchStartedAtNanos) activeSearchStartedAtNanos = 0L
+            }
         }
     }
 
@@ -383,8 +410,21 @@ class StockfishEngine(context: Context) : Closeable {
         synchronized(requestLock) {
             requestGeneration.incrementAndGet()
             executor.queue.clear()
-            if (searching) sendCommand("stop")
+            if (searching) interruptActiveSearch()
         }
+    }
+
+    /** Returns compute time spent in searches cancelled before their callback could complete. */
+    fun consumeInterruptedSearchTimeMs(): Long = interruptedSearchMs.getAndSet(0L)
+
+    private fun interruptActiveSearch() {
+        val started = activeSearchStartedAtNanos
+        if (started > 0L) {
+            val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
+            interruptedSearchMs.addAndGet(elapsed)
+            activeSearchStartedAtNanos = 0L
+        }
+        sendCommand("stop")
     }
 
     override fun close() {
