@@ -54,7 +54,9 @@ object OpeningPathBuilder {
 class OpeningRepository(context: Context) {
     private val appContext = context.applicationContext
     private val entries: List<OpeningEntry> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        GZIPInputStream(appContext.assets.open(ASSET_PATH)).bufferedReader(Charsets.UTF_8).use { reader ->
+        // Android's aapt2 automatically expands .gz assets and removes the .gz suffix
+        // in the packaged APK. Read the packaged JSON asset, not the source filename.
+        appContext.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { reader ->
             val root = JSONObject(reader.readText())
             val families = root.getJSONObject("families")
             val array = root.getJSONArray("entries")
@@ -107,8 +109,9 @@ class OpeningRepository(context: Context) {
         if (shard in loadedFamilyShards) return
         synchronized(loadedFamilyShards) {
             if (shard in loadedFamilyShards) return
-            val assetPath = "$VARIATION_DIRECTORY/$shard.json.gz"
-            GZIPInputStream(appContext.assets.open(assetPath)).bufferedReader(Charsets.UTF_8).use { reader ->
+            // aapt2 expands generated .json.gz assets to .json during APK packaging.
+            val assetPath = "$VARIATION_DIRECTORY/$shard.json"
+            appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
                 val lines = JSONArray(reader.readText())
                 for (index in 0 until lines.length()) {
                     val line = lines.getJSONObject(index)
@@ -165,7 +168,7 @@ class OpeningRepository(context: Context) {
     }
 
     companion object {
-        const val ASSET_PATH = "openings/opening_catalog.json.gz"
+        const val ASSET_PATH = "openings/opening_catalog.json"
         const val VARIATION_DIRECTORY = "opening_variation"
     }
 }
