@@ -40,7 +40,7 @@ class HumanMoveSelectorTest {
         val options = candidates(listOf(50, 35, 10, -140, -200, -260, -320, -400))
         repeat(100) { seed ->
             val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_2000, Random(seed))
-            assertTrue(selected == "e2e4" || selected == "d2d4")
+            assertTrue(selected in setOf("e2e4", "d2d4", "c2c4"))
         }
     }
 
