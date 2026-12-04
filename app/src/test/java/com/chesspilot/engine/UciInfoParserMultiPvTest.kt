@@ -17,6 +17,19 @@ class UciInfoParserMultiPvTest {
     }
 
     @Test
+    fun retainsStructuredMateDistanceAndSearchMetadata() {
+        val info = UciInfoParser.parseInfo(
+            "info depth 19 seldepth 25 multipv 2 score mate -3 lowerbound nodes 12345 nps 6789 time 456 pv e2e4 e7e5"
+        )
+        assertEquals(EngineScore.Mate(-3), info?.engineScore)
+        assertEquals(25, info?.selectiveDepth)
+        assertEquals(12_345L, info?.nodes)
+        assertEquals(6_789L, info?.nodesPerSecond)
+        assertEquals(456L, info?.searchTimeMs)
+        assertEquals(true, info?.lowerBound)
+    }
+
+    @Test
     fun mapsMateScoreOutsideNormalCentipawnRange() {
         val info = UciInfoParser.parseInfo(
             "info depth 9 multipv 1 score mate 2 nodes 200 pv e7e8q"

@@ -20,13 +20,19 @@ class HumanMoveSelectorTest {
             .mapIndexed { index, (move, score) -> EngineCandidate(index + 1, move, score, 12) }
 
     @Test
-    fun elo3000AlwaysChoosesTopRankedLegalMove() {
-        repeat(50) { seed ->
-            assertEquals(
-                "e2e4",
-                HumanMoveSelector.select(openingFen, candidates(), HumanEloProfile.ELO_3000, Random(seed))
+    fun elo3000OnlyUsesNearBestCandidates() {
+        repeat(250) { seed ->
+            assertTrue(
+                HumanMoveSelector.select(openingFen, candidates(), HumanEloProfile.ELO_3000, Random(seed)) in setOf("e2e4", "d2d4")
             )
         }
+    }
+
+    @Test
+    fun positionDifficultyIncreasesWithBranchingAndScoreVolatility() {
+        val simple = HumanMoveSelector.analyzeDifficulty(10, listOf(20, 15, 10))
+        val complex = HumanMoveSelector.analyzeDifficulty(35, listOf(100, -150, -400))
+        assertTrue(complex.complexity > simple.complexity)
     }
 
     @Test
