@@ -101,6 +101,7 @@ private var pendingAutoMoveRunnable: Runnable? = null
 private var pendingAutoMoveFen: String? = null
 private var pendingEventPlaybackRunnable: Runnable? = null
 private var pendingEventId: String? = null
+private var pendingEventTitle: String? = null
 private var pendingEventFen: String? = null
 private var postEventSearchOverrideMs: Long? = null
 private var restoreSearchAllocationMs: Long? = null
@@ -1229,6 +1230,7 @@ private fun cancelEventPlayback() {
     pendingEventPlaybackRunnable = null
     pendingEventId?.let { autoMove3Coordinator?.cancelEvent(it) }
     pendingEventId = null
+    pendingEventTitle = null
     pendingEventFen = null
     eventPlaybackManager.cancel()
     postEventSearchOverrideMs = null
@@ -1247,12 +1249,12 @@ private fun startEventPlayback(event: ThinkingEvent, fen: String, currentAllocat
         ?: run { coordinator.cancelEvent(pending.id); return false }
     coordinator.markEventPlaying(pending.id)
     pendingEventId = pending.id
+    pendingEventTitle = eventTitle(pending.type)
     pendingEventFen = fen
-    val completedEventTitle = eventTitle(pending.type)
     if (restoreSearchAllocationMs == null) restoreSearchAllocationMs = currentAllocationMs
-    status.text = "${completedEventTitle} • berpikir ${formatDelay(playback.remainingMs)} • alokasi ${currentAllocationMs ?: 0L}ms disimpan"
+    status.text = "${pendingEventTitle} • berpikir ${formatDelay(playback.remainingMs)} • alokasi ${currentAllocationMs ?: 0L}ms disimpan"
     updateBudgetStatus()
-    scheduleEventPlaybackContinuation(token, playback.remainingMs, completedEventTitle)
+    scheduleEventPlaybackContinuation(token, playback.remainingMs)
     return true
 }
 
@@ -1265,7 +1267,7 @@ private fun eventTitle(type: ThinkingEventType): String = when (type) {
     else -> type.name
 }
 
-private fun scheduleEventPlaybackContinuation(token: Int, delayMs: Long, completedEventTitle: String) {
+private fun scheduleEventPlaybackContinuation(token: Int, delayMs: Long) {
     val runnable = object : Runnable {
         override fun run() {
             if (token != generation || isFinishing || isDestroyed) return
@@ -1277,7 +1279,9 @@ private fun scheduleEventPlaybackContinuation(token: Int, delayMs: Long, complet
                 return
             }
             pendingEventId?.let { autoMove3Coordinator?.completeEvent(it) }
+            val completedEventTitle = pendingEventTitle ?: "Thinking event"
             pendingEventId = null
+            pendingEventTitle = null
             pendingEventFen = null
             pendingEventPlaybackRunnable = null
             postEventSearchOverrideMs = 1_500L
