@@ -51,6 +51,45 @@ object OpeningPathBuilder {
 }
 
 /** Loads the complete ECO/variation catalog once; no network access at runtime. */
+internal class BoundedPinnedCache<K, V>(private val capacity: Int) {
+    private val values = LinkedHashMap<K, V>(capacity.coerceAtLeast(1), 0.75f, true)
+    private val pinned = LinkedHashSet<K>()
+
+    init { require(capacity > 0) }
+
+    @Synchronized fun get(key: K): V? = values[key]
+
+    @Synchronized fun put(key: K, value: V): List<V> {
+        values[key] = value
+        return evictOverflow()
+    }
+
+    @Synchronized fun pin(keys: Collection<K>): List<V> {
+        val nextPins = keys.toSet()
+        require(nextPins.size <= capacity) { "Pinned cache set exceeds its configured capacity" }
+        pinned.clear()
+        pinned.addAll(nextPins)
+        return evictOverflow()
+    }
+
+    @Synchronized fun clearPins(): List<V> {
+        pinned.clear()
+        return evictOverflow()
+    }
+
+    @Synchronized fun size(): Int = values.size
+
+    private fun evictOverflow(): List<V> {
+        val evicted = ArrayList<V>()
+        while (values.size > capacity) {
+            val eldest = values.entries.firstOrNull { it.key !in pinned } ?: break
+            values.remove(eldest.key)
+            evicted += eldest.value
+        }
+        return evicted
+    }
+}
+
 class OpeningRepository(context: Context) {
     private val appContext = context.applicationContext
     private val entries: List<OpeningEntry> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -92,8 +131,9 @@ class OpeningRepository(context: Context) {
     fun all(): List<OpeningEntry> = entries
 
     private val pathCache = java.util.concurrent.ConcurrentHashMap<String, List<OpeningPosition>>()
-    private val loadedFamilyShards = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val positionIndexCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<OpeningIndexMatch>>>()
+    private val familyCacheLock = Any()
+    private val familyShardCache = BoundedPinnedCache<String, Set<String>>(MAX_CACHED_FAMILY_SHARDS)
+    private val positionIndexCache = BoundedPinnedCache<String, Map<String, List<OpeningIndexMatch>>>(MAX_CACHED_POSITION_INDEX_SHARDS)
 
     /** Loads precomputed paths from build-generated assets; no move replay occurs on the device. */
     fun positionsFor(entry: OpeningEntry): List<OpeningPosition>? {
@@ -109,13 +149,13 @@ class OpeningRepository(context: Context) {
     fun indexedMatches(fen: String): List<OpeningIndexMatch> {
         val key = OpeningMatcher.positionKey(fen) ?: return emptyList()
         val shard = sha256(key).take(2)
-        val index = positionIndexCache[shard] ?: synchronized(positionIndexCache) {
-            positionIndexCache[shard] ?: run {
+        val index = positionIndexCache.get(shard) ?: synchronized(positionIndexCache) {
+            positionIndexCache.get(shard) ?: run {
                 val assetPath = "$VARIATION_DIRECTORY/$POSITION_INDEX_DIRECTORY/$shard.json"
                 val root = appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
                     JSONObject(reader.readText())
                 }
-                buildMap {
+                val parsed = buildMap {
                     val keys = root.keys()
                     while (keys.hasNext()) {
                         val positionKey = keys.next()
@@ -131,7 +171,9 @@ class OpeningRepository(context: Context) {
                             }
                         })
                     }
-                }.also { positionIndexCache[shard] = it }
+                }
+                positionIndexCache.put(shard, parsed)
+                parsed
             }
         }
         return index[key].orEmpty()
@@ -139,11 +181,11 @@ class OpeningRepository(context: Context) {
 
     private fun loadFamilyShard(family: String) {
         val shard = sha256(family).take(24)
-        if (shard in loadedFamilyShards) return
-        synchronized(loadedFamilyShards) {
-            if (shard in loadedFamilyShards) return
+        synchronized(familyCacheLock) {
+            if (familyShardCache.get(shard) != null) return
             // aapt2 expands generated .json.gz assets to .json during APK packaging.
             val assetPath = "$VARIATION_DIRECTORY/$shard.json"
+            val ids = LinkedHashSet<String>()
             appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
                 val lines = JSONArray(reader.readText())
                 for (index in 0 until lines.length()) {
@@ -157,10 +199,32 @@ class OpeningRepository(context: Context) {
                             nextMoveUci = position.optString("nextMoveUci")
                         )
                     }
-                    pathCache[line.getString("id")] = positions
+                    val id = line.getString("id")
+                    ids += id
+                    pathCache[id] = positions
                 }
             }
-            loadedFamilyShards += shard
+            familyShardCache.put(shard, ids).forEach { evictedIds ->
+                evictedIds.forEach(pathCache::remove)
+            }
+        }
+    }
+
+    /** Pins only the active repertoire's family shards; other shards remain LRU-evictable. */
+    fun pinRepertoire(selection: OpeningEntry) {
+        val pinnedShards = repertoireLines(selection).map { sha256(it.family).take(24) }.distinct()
+        synchronized(familyCacheLock) {
+            familyShardCache.pin(pinnedShards).forEach { evictedIds ->
+                evictedIds.forEach(pathCache::remove)
+            }
+        }
+    }
+
+    fun clearPinnedRepertoire() {
+        synchronized(familyCacheLock) {
+            familyShardCache.clearPins().forEach { evictedIds ->
+                evictedIds.forEach(pathCache::remove)
+            }
         }
     }
 
@@ -204,6 +268,8 @@ class OpeningRepository(context: Context) {
         const val ASSET_PATH = "openings/opening_catalog.json"
         const val VARIATION_DIRECTORY = "opening_variation"
         const val POSITION_INDEX_DIRECTORY = "position_index"
+        const val MAX_CACHED_FAMILY_SHARDS = 8
+        const val MAX_CACHED_POSITION_INDEX_SHARDS = 16
     }
 }
 
@@ -270,15 +336,19 @@ class OpeningSuggestionEngine(
 ) {
     constructor(repository: OpeningRepository) : this(repository::all, repository::indexedMatches)
 
+    private val entriesById: Map<String, OpeningEntry> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        entries().associateBy { it.id }
+    }
+
     fun findCompatibleOpenings(
         fen: String,
         gamePly: Int,
         selectedColor: OpeningPlayerColor
     ): List<OpeningSuggestion> {
-        val entriesById = entries().associateBy { it.id }
+        val byId = entriesById
         return indexedMatches(fen).asSequence()
             .mapNotNull { indexed ->
-                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                val entry = byId[indexed.entryId] ?: return@mapNotNull null
                 val compatibility = OpeningCompatibilityResolver.resolve(fen, selectedColor, indexed)
                 if (!compatibility.compatible) return@mapNotNull null
                 OpeningSuggestion(
@@ -301,7 +371,7 @@ class OpeningSuggestionEngine(
         policy: OpeningPolicy
     ): List<OpeningSuggestion> {
         if (gamePly > policy.maxPly || policy.repertoireIds.isEmpty()) return emptyList()
-        val allowedFamilies = entries().asSequence()
+        val allowedFamilies = entriesById.values.asSequence()
             .filter { it.id in policy.repertoireIds }
             .map { it.family }
             .toSet()
@@ -318,8 +388,8 @@ class OpeningSuggestionEngine(
         gamePly: Int,
         selectedColor: OpeningPlayerColor
     ): List<OpeningSuggestion> {
-        val allEntries = entries()
-        val entriesById = allEntries.associateBy { it.id }
+        val allEntries = entriesById.values
+        val byId = entriesById
         val relatedIds = allEntries.asSequence()
             .filter { it.id != selected.id && it.family.equals(selected.family, ignoreCase = true) }
             .map { it.id }
@@ -328,7 +398,7 @@ class OpeningSuggestionEngine(
         return indexedMatches(fen).asSequence()
             .filter { it.entryId in relatedIds }
             .mapNotNull { indexed ->
-                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                val entry = byId[indexed.entryId] ?: return@mapNotNull null
                 val compatibility = OpeningCompatibilityResolver.resolve(fen, selectedColor, indexed)
                 if (!compatibility.compatible) return@mapNotNull null
                 OpeningSuggestion(
@@ -475,9 +545,18 @@ class AdaptiveOpeningEngine(
 ) {
     private val matcher = OpeningMatcher(repository)
 
-    fun select(entry: OpeningEntry) = stateManager.select(entry)
-    fun cancel() = stateManager.cancel()
-    fun clear() = stateManager.clearSelection()
+    fun select(entry: OpeningEntry) {
+        repository.pinRepertoire(entry)
+        stateManager.select(entry)
+    }
+    fun cancel() {
+        stateManager.cancel()
+        repository.clearPinnedRepertoire()
+    }
+    fun clear() {
+        stateManager.clearSelection()
+        repository.clearPinnedRepertoire()
+    }
     fun progress() = stateManager.snapshot()
 
     fun evaluatePosition(fen: String, gamePly: Int): OpeningProgress =
