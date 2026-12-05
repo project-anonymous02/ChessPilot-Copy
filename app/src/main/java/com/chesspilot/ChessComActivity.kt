@@ -84,6 +84,7 @@ private var openingCatalogError: String? = null
 private var openingPickerEnabled = false
 private var openingPickerWaiting = false
 private var openingPickerDialog: AlertDialog? = null
+private var openingPickerSuppressedSessionId: String? = null
 private var lastOpeningSyncKey = ""
 private var lastActualOpeningMatch: com.chesspilot.opening.OpeningMatch? = null
 private lateinit var budgetStatusView: TextView
@@ -440,10 +441,12 @@ status.text = if (metadataComplete) {
 val shouldEngineMoveNow = autoMoveEnabled && AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)
 val useHumanProfile = shouldEngineMoveNow && humanModeEnabled &&
 humanEloProfile != HumanEloProfile.STOCKFISH
-val gamePlyForOpening = gameRecorder.games().firstOrNull {
+val activeLiveGame = gameRecorder.games().firstOrNull {
     it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
         it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
-}?.moves?.size ?: fenToPly(fen)
+}
+val gamePlyForOpening = activeLiveGame?.moves?.size ?: fenToPly(fen)
+val openingSessionKey = activeLiveGame?.id ?: intelligenceGameId
 val openingMovesForPosition = if (shouldEngineMoveNow && openingCatalogReady) {
     adaptiveOpeningEngine.repertoireCandidateMoves(fen, gamePlyForOpening)
 } else emptySet()
@@ -469,7 +472,7 @@ if (openingPickerWaiting) {
         return
     }
 }
-if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openingPickerEnabled && selectedOpening == null) {
+if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openingPickerEnabled && selectedOpening == null && openingPickerSuppressedSessionId != openingSessionKey) {
     val playerColor = when (selectedSide) {
         AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
         AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
@@ -1096,6 +1099,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
         isChecked = openingPickerEnabled
         setOnCheckedChangeListener { _, checked ->
             openingPickerEnabled = checked
+            if (checked) openingPickerSuppressedSessionId = null
             prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
             text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
             if (!checked && openingPickerWaiting) {
@@ -1185,6 +1189,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
         cancelPendingAutoMove()
         selectedOpening = entry
         openingPickerWaiting = false
+        openingPickerSuppressedSessionId = null
         adaptiveOpeningEngine.select(entry)
         status.text = "Menyiapkan repertoire ${entry.name} di background…"
         Thread {
@@ -1237,7 +1242,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                         .setTitle("Opening tidak kompatibel dengan warna saat ini")
                         .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada giliran warna yang dipilih.\n\nAlternatif valid dari family yang sama:\n$alternativesText\n\nPilih alternatif pertama?")
                         .setPositiveButton("YES") { _, _ ->
-                            showOpeningDetails(recommended.entry) { commitSelection(recommended.entry) }
+                            commitSelection(recommended.entry)
                         }
                         .setNegativeButton("NO", null)
                         .show()
@@ -1256,6 +1261,10 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             cancelEventPlayback()
             adaptiveOpeningEngine.clear()
             openingPickerWaiting = false
+            openingPickerSuppressedSessionId = gameRecorder.games().firstOrNull {
+                it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
+                    it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
+            }?.id ?: intelligenceGameId
             selectedOpening = null
             lastOpeningSyncKey = ""
             lastActualOpeningMatch = null
@@ -1355,6 +1364,10 @@ addView(spinner, LinearLayout.LayoutParams(0, dp(44), 1f))
 private fun setAutoMoveEnabled(enabled: Boolean) {
 cancelPendingAutoMove()
 cancelEventPlayback()
+if (!enabled && openingPickerWaiting) {
+    openingPickerWaiting = false
+    openingPickerDialog?.dismiss()
+}
 autoMoveEnabled = enabled
 searchBudgetManager = if (enabled) newSearchBudgetManager() else null
 intelligenceGameId = java.util.UUID.randomUUID().toString()
