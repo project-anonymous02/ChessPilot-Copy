@@ -1707,7 +1707,7 @@ private fun setFastModeEnabled(enabled: Boolean, message: String? = null) {
         pendingPositionKey = ""
     }
     updateFastModeButton()
-    if (!message.isNullOrBlank()) status.text = message
+    if (!message.isNullOrBlank() && ::status.isInitialized) status.text = message
 }
 
 private fun updateFastModeButton() {
