@@ -77,6 +77,7 @@ private lateinit var sideSpinner: Spinner
 private lateinit var timeBudgetSpinner: Spinner
 private lateinit var humanEloSpinner: Spinner
 private lateinit var humanModeButton: Button
+private lateinit var fastModeButton: Button
 private lateinit var openingButton: Button
 private lateinit var openingRepository: OpeningRepository
 private lateinit var adaptiveOpeningEngine: AdaptiveOpeningEngine
@@ -107,6 +108,7 @@ private var autoMoveEnabled = false
 private var selectedSide = AutoMoveSide.WHITE
 private var timeBudgetSeconds = 600
 private var humanModeEnabled = false
+private var fastModeEnabled = false
 private var humanEloProfile = HumanEloProfile.ELO_1000
 private var searchBudgetManager: AdaptiveSearchBudgetManager? = null
 private var autoMove3Coordinator: AutoMove3Coordinator? = null
@@ -156,6 +158,9 @@ Thread {
         loaded.onSuccess {
             openingCatalogReady = true
             selectedOpening = openingRepository.findById(prefs.getString("selected_opening_id", null))
+            if (fastModeEnabled && !fastModeEligibility().allowed) {
+                setFastModeEnabled(false, "Mode Fast otomatis OFF karena Opening aktif.")
+            }
             selectedOpening?.let { entry ->
                 adaptiveOpeningEngine.select(entry)
                 Thread {
@@ -179,6 +184,7 @@ selectedSide = AutoMoveSide.fromPreference(prefs.getString("auto_move_side", "wh
 timeBudgetSeconds = prefs.getInt("auto_move_budget_seconds", 600)
 .takeIf { seconds -> TIME_BUDGET_OPTIONS.any { it.seconds == seconds } } ?: 600
 humanModeEnabled = prefs.getBoolean("human_mode_enabled", false)
+fastModeEnabled = prefs.getBoolean("fast_mode_enabled", false)
 humanEloProfile = HumanEloProfile.fromPreference(prefs.getString("human_mode_elo", "ELO_1000"))
 searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 autoMove3Coordinator = AutoMove3Coordinator(intelligenceGameId, intelligenceProfile())
@@ -453,6 +459,7 @@ val activeLiveGame = gameRecorder.games().firstOrNull {
     it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
         it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
 }
+val fastSearchGameId = activeLiveGame?.id ?: intelligenceGameId
 val gamePlyForOpening = activeLiveGame?.moves?.size ?: fenToPly(fen)
 val openingSessionKey = activeLiveGame?.id ?: intelligenceGameId
 openingSessionController.observe(openingSessionKey, fen)
@@ -574,7 +581,9 @@ val adaptiveAllocation: SearchBudgetAllocation? = if (
 ) {
     coordinator.allocate(fen, budgetManager.remainingTimeMs(), estimatedRemainingPlies = 60)
 } else null
+val fastModeForPosition = fastModeEnabled && fastModeEligibility().allowed && shouldEngineMoveNow
 val searchBudget = when {
+    fastModeForPosition -> FAST_MODE_SEARCH_MS
     shortEventSearchMs != null -> shortEventSearchMs.coerceAtMost(maxOf(90L, budgetManager?.remainingTimeMs() ?: 0L))
     shouldEngineMoveNow && restoredEventAllocationMs != null ->
         restoredEventAllocationMs.coerceAtMost(maxOf(90L, budgetManager?.remainingTimeMs() ?: 0L))
@@ -591,6 +600,7 @@ val searchRequestId = coordinator.beginSearch(
 val onAnalysis: (EngineResult) -> Unit = { result ->
 runOnUiThread {
 if (requestId != generation || isFinishing || isDestroyed) return@runOnUiThread
+if (fastModeForPosition && fastSearchGameId != currentAutomationGameId()) return@runOnUiThread
 pendingPositionKey = ""
 when (result) {
 is EngineResult.Failure -> {
@@ -684,7 +694,7 @@ if (pendingSearchRecoveryFen == fen) {
 }
 latestAutoMove3State = intelligenceState
 updateBudgetStatus()
-if (autoMoveEnabled) {
+if (autoMoveEnabled && !fastModeForPosition) {
     val specialEvent = intelligenceState.events.firstOrNull {
         it.status == ThinkingEventStatus.DETECTED && (
             ((shouldEngineMoveNow || it.type == ThinkingEventType.FORCED_MATE) &&
@@ -721,6 +731,7 @@ if (strictOpeningActive && strictBookMove == null) {
     return@runOnUiThread
 }
 val move = when {
+    fastModeForPosition -> result.analysis.bestMoveUci
     strictOpeningActive && useHumanProfile ->
         HumanMoveSelector.select(
             fen, repertoireCandidates, humanEloProfile,
@@ -756,6 +767,11 @@ if (move == null) {
     status.text = "Tidak ada langkah yang dapat dipilih dari analisis saat ini."
     return@runOnUiThread
 }
+if (fastModeForPosition && !com.chesspilot.chess.ChessRulesValidator.isLegalMove(fen, move)) {
+    status.text = "Mode Fast dibatalkan: Stockfish mengembalikan langkah yang tidak legal untuk FEN ini."
+    cancelPendingAutoMove()
+    return@runOnUiThread
+}
 if (move.length >= 4 && move != "(none)") {
 val from = JSONObject.quote(move.substring(0, 2))
 val to = JSONObject.quote(move.substring(2, 4))
@@ -780,7 +796,7 @@ move.length > 4 -> status.text = "Auto Move dilewati: promosi bidak perlu dipili
 !AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide) -> {
 status.text = "Menunggu giliran ${selectedSide.label.lowercase()} • Auto Move aktif."
 }
-else -> scheduleAutoMove(fen, move)
+else -> scheduleAutoMove(fen, move, if (fastModeForPosition) fastSearchGameId else null)
 }
 }
 } else status.text = "Tidak ada langkah legal."
@@ -788,7 +804,11 @@ else -> scheduleAutoMove(fen, move)
 }
 }
 }
-if (searchBudget != null) {
+if (fastModeForPosition) {
+    // Single-PV is the lowest-overhead path; the persistent Stockfish worker and
+    // existing request-generation cancellation remain the sole engine pipeline.
+    engine.analyzeForTime(fen, FAST_MODE_SEARCH_MS, onAnalysis)
+} else if (searchBudget != null) {
 engine.analyzeCandidatesForTime(
     fen,
     searchBudget,
@@ -972,12 +992,14 @@ setTextColor(Color.WHITE)
 setOnClickListener {
 cancelEventPlayback()
 humanModeEnabled = !humanModeEnabled
+if (humanModeEnabled) setFastModeEnabled(false, "Mode Fast otomatis OFF karena Human Mode aktif.")
 intelligenceGameId = java.util.UUID.randomUUID().toString()
 autoMove3Coordinator = AutoMove3Coordinator(intelligenceGameId, intelligenceProfile())
 latestAutoMove3State = null
 pendingSearchRecoveryFen = null
 prefs.edit().putBoolean("human_mode_enabled", humanModeEnabled).apply()
 updateHumanModeButton()
+updateFastModeButton()
 if (autoMoveEnabled) reanalyzeLatestPosition()
 }
 }
@@ -998,6 +1020,28 @@ panel.addView(selectorRow("Engine search budget", timeBudgetSpinner))
 panel.addView(selectorRow("Human Mode Elo", humanEloSpinner))
 panel.addView(openingButton)
 panel.addView(humanModeButton)
+fastModeButton = Button(this).apply {
+    setTextColor(Color.WHITE)
+    setOnClickListener {
+        if (fastModeEnabled) {
+            setFastModeEnabled(false, "Mode Fast dimatikan.")
+            reanalyzeLatestPosition()
+        } else {
+            val eligibility = fastModeEligibility()
+            if (!eligibility.allowed) {
+                status.text = "Mode Fast tidak tersedia: ${eligibility.reason}."
+            } else {
+                setFastModeEnabled(true, "Mode Fast aktif • target pencarian 100 ms.")
+                reanalyzeLatestPosition()
+            }
+        }
+    }
+}
+panel.addView(fastModeButton)
+updateFastModeButton()
+if (fastModeEnabled && !fastModeEligibility().allowed) {
+    setFastModeEnabled(false, "Mode Fast otomatis OFF karena konfigurasi tersimpan tidak memenuhi syarat.")
+}
 panel.addView(TextView(this).apply {
 text = "Budget adalah total waktu pencarian Stockfish, bukan jeda. Human Mode mensimulasikan tingkat akurasi: Elo rendah lebih sering memilih langkah inferior; Elo tinggi memilih kandidat teratas. Ini perkiraan latihan, bukan rating Elo terkalibrasi."
 textSize = 10f
@@ -1044,9 +1088,11 @@ if (option.seconds == timeBudgetSeconds) return
 cancelPendingAutoMove()
 cancelEventPlayback()
 timeBudgetSeconds = option.seconds
+if (timeBudgetSeconds != 0) setFastModeEnabled(false, "Mode Fast otomatis OFF karena Time Budget bukan 0 menit.")
 prefs.edit().putInt("auto_move_budget_seconds", timeBudgetSeconds).apply()
 searchBudgetManager = if (autoMoveEnabled) newSearchBudgetManager() else null
 updateBudgetStatus()
+updateFastModeButton()
 status.text = "Time budget diubah: ${option.label}."
 if (autoMoveEnabled) reanalyzeLatestPosition()
 }
@@ -1261,6 +1307,8 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
         isChecked = openingPickerEnabled
         setOnCheckedChangeListener { _, checked ->
             openingPickerEnabled = checked
+            if (checked) setFastModeEnabled(false, "Mode Fast otomatis OFF karena Opening Picker aktif.")
+            updateFastModeButton()
             prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
             text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
             if (checked) {
@@ -1605,6 +1653,7 @@ if (!enabled && openingPickerWaiting) {
     updateOpeningButton()
 }
 autoMoveEnabled = enabled
+if (!enabled) setFastModeEnabled(false, "Mode Fast otomatis OFF karena Auto Move nonaktif.")
 searchBudgetManager = if (enabled) newSearchBudgetManager() else null
 intelligenceGameId = java.util.UUID.randomUUID().toString()
 autoMove3Coordinator = AutoMove3Coordinator(intelligenceGameId, intelligenceProfile())
@@ -1623,6 +1672,7 @@ autoMoveButton.backgroundTintList = android.content.res.ColorStateList.valueOf(
 if (enabled) Color.rgb(25, 135, 84) else Color.rgb(75, 85, 99)
 )
 updateHumanModeButton()
+updateFastModeButton()
 status.text = if (enabled) {
 "Auto Move aktif • menunggu giliran yang dipilih dan time budget."
 } else {
@@ -1631,6 +1681,51 @@ status.text = if (enabled) {
 applyAutomationSettings()
 if (enabled) reanalyzeLatestPosition()
 }
+private fun currentAutomationGameId(): String = gameRecorder.games().firstOrNull {
+    it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
+        it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
+}?.id ?: intelligenceGameId
+
+private fun fastModeEligibility(): com.chesspilot.automation.FastModeEligibilityResult =
+    com.chesspilot.automation.FastModeEligibility.resolve(
+        engineActive = ::engine.isInitialized,
+        autoMoveEnabled = autoMoveEnabled,
+        humanModeEnabled = humanModeEnabled,
+        openingPickerEnabled = openingPickerEnabled || selectedOpening != null,
+        timeBudgetSeconds = timeBudgetSeconds
+    )
+
+private fun setFastModeEnabled(enabled: Boolean, message: String? = null) {
+    val accepted = enabled && fastModeEligibility().allowed
+    fastModeEnabled = accepted
+    getSharedPreferences("chesspilot_preferences", MODE_PRIVATE).edit()
+        .putBoolean("fast_mode_enabled", accepted).apply()
+    if (!accepted) {
+        cancelPendingAutoMove()
+        if (::engine.isInitialized) engine.stop()
+        generation++
+        pendingPositionKey = ""
+    }
+    updateFastModeButton()
+    if (!message.isNullOrBlank()) status.text = message
+}
+
+private fun updateFastModeButton() {
+    if (!::fastModeButton.isInitialized) return
+    val eligibility = fastModeEligibility()
+    fastModeButton.isEnabled = fastModeEnabled || eligibility.allowed
+    fastModeButton.text = if (fastModeEnabled) {
+        "Mode Fast — 0.1 detik: ON"
+    } else if (eligibility.allowed) {
+        "Mode Fast — 0.1 detik: OFF"
+    } else {
+        "Mode Fast — tidak tersedia (${eligibility.reason})"
+    }
+    fastModeButton.backgroundTintList = android.content.res.ColorStateList.valueOf(
+        if (fastModeEnabled) Color.rgb(25, 135, 84) else Color.rgb(75, 85, 99)
+    )
+}
+
 private fun applyAutomationSettings() {
 if (!::webView.isInitialized) return
 val side = JSONObject.quote(selectedSide.preferenceValue)
@@ -1651,7 +1746,7 @@ private fun newSearchBudgetManager() = AdaptiveSearchBudgetManager(
 timeBudgetSeconds * 1_000L,
 expectedPlies = if (selectedSide == AutoMoveSide.IGNORE) 70 else 35
 )
-private fun scheduleAutoMove(fen: String, move: String) {
+private fun scheduleAutoMove(fen: String, move: String, expectedGameId: String? = null) {
 cancelPendingAutoMove()
 val from = move.substring(0, 2)
 val to = move.substring(2, 4)
@@ -1664,6 +1759,11 @@ pendingAutoMoveRunnable = null
 pendingAutoMoveFen = null
 updateBudgetStatus()
 if (!autoMoveEnabled || isFinishing || isDestroyed) return
+if (expectedGameId != null && expectedGameId != currentAutomationGameId()) return
+if (fastModeEnabled && !fastModeEligibility().allowed) {
+    setFastModeEnabled(false, "Mode Fast dibatalkan karena syarat aktivasi berubah.")
+    return
+}
 if (latestBoardFen != fen || !AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)) {
 status.text = "Auto Move dibatalkan: posisi atau giliran sudah berubah."
 return
@@ -1862,6 +1962,7 @@ private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toI
 private data class BudgetOption(val label: String, val seconds: Int)
 private companion object {
 private const val OPPONENT_PREVIEW_MS = 120L
+private const val FAST_MODE_SEARCH_MS = 100L
 private val TIME_BUDGET_OPTIONS = listOf(
 BudgetOption("0 menit", 0),
 BudgetOption("30 detik", 30),
