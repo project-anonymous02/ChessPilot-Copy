@@ -145,6 +145,13 @@ private val bridgeToken = java.util.UUID.randomUUID().toString()
 override fun onCreate(savedInstanceState: Bundle?) {
 super.onCreate(savedInstanceState)
 engine = StockfishEngine(this)
+engine.warmUp { ready, error ->
+    if (isFinishing || isDestroyed) return@warmUp
+    updateFastModeButton()
+    if (!ready && !error.isNullOrBlank() && ::status.isInitialized) {
+        status.text = "Menyiapkan ulang engine: $error"
+    }
+}
 gameRecorder = GameRecorder(GameRecordingStore(this))
 val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
 openingPickerEnabled = prefs.getBoolean("opening_picker_enabled", false)
@@ -1456,6 +1463,12 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             status.text = "Pilihan opening kedaluwarsa karena posisi berubah. Pilih ulang dari posisi terbaru."
             dialog.dismiss()
             return
+        }
+        // Selecting a repertoire is a hard Fast Mode conflict. Disable before
+        // mutating selectedOpening so the toggle, pending search, and persisted state
+        // cannot temporarily disagree with eligibility.
+        if (fastModeEnabled) {
+            setFastModeEnabled(false, "Mode Fast otomatis OFF karena Opening dipilih.")
         }
         selectedOpening = entry
         openingPickerSuppressedSessionId = null

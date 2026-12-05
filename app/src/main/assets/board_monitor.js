@@ -201,6 +201,9 @@
         }
       };
       sendPointer();
+      // Pointer dispatch is synchronous. Give the board one short render window
+      // before trying the compatibility mouse path; the previous 350 ms wait
+      // dominated perceived Fast Mode latency whenever pointer events were ignored.
       setTimeout(() => {
         if (!autoMoveEnabled) { autoMoveInProgress = false; return; }
         const afterPointer = stateFor(boardElement());
@@ -210,8 +213,8 @@
           if (!autoMoveEnabled) { autoMoveInProgress = false; return; }
           const afterMouse = stateFor(boardElement());
           finish(!!afterMouse && afterMouse.fen !== expectedFen);
-        }, 500);
-      }, 350);
+        }, 200);
+      }, 100);
     }
   };
 
@@ -295,7 +298,7 @@
     if(records.some(record=>record.type==='attributes' && record.target===observedBoard && record.attributeName==='class')) redraw();
     if(scanScheduled) return;
     scanScheduled=true;
-    setTimeout(()=>{scanScheduled=false;scan(observedBoard);},250);
+    requestAnimationFrame(()=>{scanScheduled=false;scan(observedBoard);});
   });
   function bindBoard(board) {
     if(board===observedBoard) return false;

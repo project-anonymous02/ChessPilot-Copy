@@ -88,11 +88,31 @@ class StockfishEngine(context: Context) : Closeable {
     @Volatile private var initialized = false
     @Volatile private var closed = false
 
+    /** True only after the WebView worker completed UCI + isready initialization. */
+    val isReady: Boolean
+        get() = initialized && !closed && workerError == null
+
     init {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "StockfishEngine harus dibuat pada main thread Android."
         }
         mainHandler.post { createWorkerWebView() }
+    }
+
+    /** Initialize the persistent worker off the UI thread without running a search. */
+    fun warmUp(callback: ((Boolean, String?) -> Unit)? = null) {
+        if (closed || initialized) {
+            callback?.let { done -> mainHandler.post { done(isReady, workerError) } }
+            return
+        }
+        executor.execute {
+            val result = runCatching { ensureEngine() }
+            result.onFailure { resetWorker() }
+            callback?.let { done ->
+                val error = result.exceptionOrNull()?.message
+                mainHandler.post { if (!closed) done(result.isSuccess && isReady, error) }
+            }
+        }
     }
 
     fun analyze(fen: String, depth: Int = 12, callback: (EngineResult) -> Unit) {
