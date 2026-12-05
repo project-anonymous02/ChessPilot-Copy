@@ -294,7 +294,11 @@ class ReviewGameActivity : ComponentActivity() {
         }
         card.addView(label("${game.whitePlayer.ifBlank { "White" }}  vs  ${game.blackPlayer.ifBlank { "Black" }}", 16f, WHITE, true))
         card.addView(label("Result ${game.result}  •  ${game.moveCount} ply  •  ${formatDuration(game.durationMs)}", 11f, MUTED).apply { setPadding(0, dp(4), 0, dp(8)) })
-        card.addView(label("Opening: $actualOpening", 13f, WHITE, true))
+        val selectedOpening = opening?.selectedOpeningName?.takeIf(String::isNotBlank)
+            ?: opening?.selectedOpeningId?.let { "Opening ID $it" }
+            ?: "No manual opening selected"
+        card.addView(label("Selected opening: $selectedOpening", 12f, MUTED, true))
+        card.addView(label("Actual opening played: $actualOpening", 13f, WHITE, true).apply { setPadding(0, dp(3), 0, 0) })
         card.addView(label("ECO: ${opening?.eco ?: "—"}  •  Variation: ${opening?.variation ?: "—"}", 11f, MUTED).apply { setPadding(0, dp(3), 0, 0) })
         card.addView(label("Human Mode: $profile", 11f, ACCENT).apply { setPadding(0, dp(7), 0, 0) })
         card.addView(label("Book moves: $bookMoves  •  First deviation: ${firstDeviation?.let { "${it.ply}. ${it.san}" } ?: "None"}", 10f, MUTED).apply { setPadding(0, dp(5), 0, 0) })

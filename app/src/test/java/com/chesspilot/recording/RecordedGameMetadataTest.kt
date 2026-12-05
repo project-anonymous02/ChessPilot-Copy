@@ -46,6 +46,49 @@ class RecordedGameMetadataTest {
         assertEquals(false, metadata.wasDeviation)
     }
 
+    @Test fun deviationIsMarkedOnlyOnceAfterLeavingTheSelectedOpening() {
+        val first = RecordedMove(
+            1, "Black", "d5", "d7d5", "fen-1", 100L,
+            opening = RecordedOpeningMoveMetadata(wasDeviation = true)
+        )
+        assertEquals(
+            true,
+            RecordedOpeningMovePolicy.isFirstDeviation(
+                openingActive = true,
+                openingState = "DEVIATED",
+                isBookMove = false,
+                previousMoves = emptyList()
+            )
+        )
+        assertEquals(
+            false,
+            RecordedOpeningMovePolicy.isFirstDeviation(
+                openingActive = true,
+                openingState = "DEVIATED",
+                isBookMove = false,
+                previousMoves = listOf(first)
+            )
+        )
+        assertEquals(
+            false,
+            RecordedOpeningMovePolicy.isFirstDeviation(
+                openingActive = true,
+                openingState = "DEVIATED",
+                isBookMove = true,
+                previousMoves = emptyList()
+            )
+        )
+        assertEquals(
+            false,
+            RecordedOpeningMovePolicy.isFirstDeviation(
+                openingActive = false,
+                openingState = "DEVIATED",
+                isBookMove = false,
+                previousMoves = emptyList()
+            )
+        )
+    }
+
     @Test fun moveFenBeforeDefaultsForLegacyRecords() {
         val move = RecordedMove(1, "White", "e4", "e2e4", "fen-after", 100L)
         assertEquals("", move.fenBefore)

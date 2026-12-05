@@ -1110,7 +1110,9 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
         humanModeEnabled -> "AUTOMATIC_POLICY"
         else -> "STOCKFISH_NATIVE"
     }
-    val syncKey = listOf(fen, selected?.id.orEmpty(), progress.state.name, progress.manuallyCancelled.toString(), humanModeEnabled.toString(), humanEloProfile.name, policyDescriptor, selectionMode).joinToString("|")
+    // Include the recording identity: identical opening positions in two games
+    // must not suppress metadata persistence for the second game.
+    val syncKey = listOf(gameId.orEmpty(), currentSessionId, fen, selected?.id.orEmpty(), progress.state.name, progress.manuallyCancelled.toString(), humanModeEnabled.toString(), humanEloProfile.name, policyDescriptor, selectionMode).joinToString("|")
     if (syncKey == lastOpeningSyncKey) {
         updateOpeningButton()
         return
@@ -1167,7 +1169,12 @@ private fun syncRecordedOpeningMoveMetadata(
         variationId = chosen?.id,
         variationName = chosen?.name,
         isBookMove = isBookMove,
-        wasDeviation = selected != null && progress.state == OpeningState.DEVIATED && !isBookMove
+        wasDeviation = com.chesspilot.recording.RecordedOpeningMovePolicy.isFirstDeviation(
+            openingActive = selected != null,
+            openingState = progress.state.name,
+            isBookMove = isBookMove,
+            previousMoves = game.moves.dropLast(1)
+        )
     )
     gameRecorder.updateLastMoveOpeningMetadataForMove(gameId, move.uci, metadata)
 }

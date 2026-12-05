@@ -108,3 +108,10 @@
 - The picker revalidates the current FEN and selected entry immediately before committing a selection. If the board changed while a confirmation was open, the stale choice is rejected and the picker is refreshed.
 - YES commits only the revalidated candidate. NO dismisses the alternative confirmation and leaves the original picker and previous selected repertoire unchanged.
 - Enabling the picker from an already-open manual picker promotes that same dialog to the live waiting state when current-position suggestions exist; it cancels a pending Auto Move submission without opening a duplicate dialog. Disabling it invalidates the waiting generation before Auto Move is resumed.
+
+### Review Game and recording integrity audit
+
+- Game-level opening metadata synchronization includes the live recording ID, preventing identical FEN/settings in a later game from suppressing its metadata write.
+- A selected repertoire's deviation marker is attached only to the first non-book move after the session becomes DEVIATED; later moves are not mislabeled as the first deviation.
+- Review Game distinguishes the selected opening from the actual opening identified in the recorded game.
+- Existing archives may omit the new opening fields, but a game record missing its core `moves` array, or containing a non-object move / missing UCI / missing `fenAfter`, is rejected as corrupt rather than silently shortened or rewritten as an empty history.

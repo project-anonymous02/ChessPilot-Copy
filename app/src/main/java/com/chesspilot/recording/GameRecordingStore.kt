@@ -179,7 +179,8 @@ class GameRecordingStore(context: Context) {
         })
 
     private fun decodeGame(json: JSONObject): RecordedGame {
-        val moves = json.optJSONArray("moves") ?: JSONArray()
+        val moves = json.optJSONArray("moves")
+            ?: throw IOException("Entri game tidak memiliki array moves; arsip ditolak agar riwayat tidak hilang")
         return RecordedGame(
             id = json.getString("id"),
             createdAtMs = json.optLong("createdAtMs"),
@@ -188,13 +189,18 @@ class GameRecordingStore(context: Context) {
             moves = buildList {
                 var previousFen = json.getString("initialFen")
                 for (index in 0 until moves.length()) {
-                    val item = moves.optJSONObject(index) ?: continue
+                    val item = moves.optJSONObject(index)
+                        ?: throw IOException("Move record ke-$index bukan objek JSON; arsip ditolak")
+                    val moveUci = item.optString("uci").takeIf(String::isNotBlank)
+                        ?: throw IOException("Move record ke-$index tidak memiliki UCI")
+                    val moveFenAfter = item.optString("fenAfter").takeIf(String::isNotBlank)
+                        ?: throw IOException("Move record ke-$index tidak memiliki fenAfter")
                     add(RecordedMove(
                         ply = item.optInt("ply", index + 1),
                         side = item.optString("side", ""),
                         san = item.optString("san", "?"),
-                        uci = item.optString("uci", ""),
-                        fenAfter = item.optString("fenAfter", ""),
+                        uci = moveUci,
+                        fenAfter = moveFenAfter,
                         timestampMs = item.optLong("timestampMs"),
                         analysis = item.optJSONObject("analysis")?.let { metadata ->
                             val eventArray = metadata.optJSONArray("eventIds") ?: JSONArray()
@@ -227,7 +233,7 @@ class GameRecordingStore(context: Context) {
                             wasDeviation = metadata.optBoolean("wasDeviation", false)
                         ) }
                     ))
-                    previousFen = item.optString("fenAfter", previousFen)
+                    previousFen = moveFenAfter
                 }
             },
             whitePlayer = json.optString("whitePlayer", ""),

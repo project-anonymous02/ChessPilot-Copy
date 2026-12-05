@@ -42,6 +42,17 @@ data class RecordedOpeningMoveMetadata(
     val wasDeviation: Boolean = false
 )
 
+/** Keeps the deviation marker on the first move that actually leaves a locked repertoire. */
+object RecordedOpeningMovePolicy {
+    fun isFirstDeviation(
+        openingActive: Boolean,
+        openingState: String,
+        isBookMove: Boolean,
+        previousMoves: List<RecordedMove>
+    ): Boolean = openingActive && openingState == "DEVIATED" && !isBookMove &&
+        previousMoves.none { it.opening?.wasDeviation == true }
+}
+
 data class RecordedMove(
     val ply: Int,
     val side: String,
