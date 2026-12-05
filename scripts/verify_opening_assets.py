@@ -39,21 +39,51 @@ def main() -> None:
         fail("source catalog has no entries")
 
     policy_roots = {
-        "B00-836": "King's Pawn Game",
-        "A09-270": "Réti Opening",
-        "A10-279": "English Opening",
-        "B10-1085": "Caro-Kann Defense",
-        "B20-1195": "Sicilian Defense",
-        "C00-1604": "French Defense",
+        "B00-836": ("King's Pawn Game", "e2e4"),
+        "A09-270": ("Réti Opening", "g1f3 d7d5 c2c4"),
+        "A10-279": ("English Opening", "c2c4"),
+        "B10-1085": ("Caro-Kann Defense", "e2e4 c7c6"),
+        "B20-1195": ("Sicilian Defense", "e2e4 c7c5"),
+        "C00-1604": ("French Defense", "e2e4 e7e6"),
+        "C60-2619": ("Ruy Lopez", "e2e4 e7e5 g1f3 b8c6 f1b5"),
+        "C50-2432": ("Italian Game", "e2e4 e7e5 g1f3 b8c6 f1c4"),
+        "C44-2324": ("Scotch Game", "e2e4 e7e5 g1f3 b8c6 d2d4"),
+        "E61-3752": ("King's Indian Defense", "d2d4 g8f6 c2c4 g7g6 b1c3"),
     }
     entries_by_id = {str(entry.get("id")): entry for entry in entries if isinstance(entry, dict)}
-    for root_id, expected_family in policy_roots.items():
+    for root_id, (expected_family, expected_uci) in policy_roots.items():
         root = entries_by_id.get(root_id)
         if root is None:
             fail(f"Human Mode opening policy root is missing from catalog: {root_id}")
         actual_family = str(root.get("family") or root.get("name") or "")
         if actual_family != expected_family:
             fail(f"opening policy root {root_id} family changed: {actual_family!r} != {expected_family!r}")
+        actual_uci = " ".join(str(root.get("uci") or "").split())
+        if actual_uci != expected_uci:
+            fail(f"opening policy root {root_id} UCI line changed: {actual_uci!r} != {expected_uci!r}")
+
+    # These prefixes prove that the chosen families contain real responses
+    # for the controlled side, rather than merely having a matching label.
+    required_policy_lines = {
+        "King's Pawn Game": "e2e4 e7e5",
+        "Réti Opening": "g1f3 d7d5",
+        "English Opening": "c2c4",
+        "Caro-Kann Defense": "e2e4 c7c6",
+        "Sicilian Defense": "e2e4 c7c5",
+        "French Defense": "e2e4 e7e6",
+        "Ruy Lopez": "e2e4 e7e5 g1f3 b8c6 f1b5",
+        "Italian Game": "e2e4 e7e5 g1f3 b8c6 f1c4",
+        "Scotch Game": "e2e4 e7e5 g1f3 b8c6 d2d4",
+        "King's Indian Defense": "d2d4 g8f6",
+    }
+    for family, required_prefix in required_policy_lines.items():
+        has_line = any(
+            str(entry.get("family") or entry.get("name") or "") == family
+            and " ".join(str(entry.get("uci") or "").split()).startswith(required_prefix)
+            for entry in entries if isinstance(entry, dict)
+        )
+        if not has_line:
+            fail(f"Human Mode policy family has no required legal catalog continuation: {family} / {required_prefix}")
 
     expected: dict[str, set[str]] = {}
     for entry in entries:
@@ -175,7 +205,7 @@ def main() -> None:
         fail(f"APK is missing {len(missing_packaged)} generated opening paths")
 
     print("OPENING ASSET VERIFICATION PASS")
-    print(f"Source catalog GZIP: valid, {len(entries)} entries")
+    print(f"Source catalog GZIP: valid, {len(entries)} entries, {len(policy_roots)} policy roots and {len(required_policy_lines)} repertoire continuations verified")
     print(f"Generated GZIP shards: {len(expected)}, {len(generated_ids)} opening paths")
     print(f"Global position index: {len(index_shards)} shards, {len(expected_position_index)} unique positions")
     print(f"Actual APK: catalog, {len(packaged_ids)} opening paths, and all position-index shards present")

@@ -17,7 +17,15 @@
 - Color compatibility is derived from the actual FEN turn and a legal indexed continuation, not the display name or `OpeningEntry.side`. Related alternatives are discovered by shared catalog family; the Caro-Kann/Alien Gambit relationship is one catalog example, not a hardcoded special case.
 - The Opening Picker has a persisted ON/OFF setting. When ON and an opening position is reached (including the initial position), Auto Move pauses on compatible suggestions until the user selects an opening or turns the picker OFF. The board monitor continues, changed FENs invalidate old picker generations, and stale dialog selections are rejected.
 - `OpeningSessionController` owns the typed live session state and generation token. It distinguishes matching, waiting-for-turn, waiting-for-selection, locked, executing, completed, deviated, and cancelled states. Session state is in-memory; durable restoration after process death is not implemented.
-- Human Mode automatic opening policy is catalog-root-ID based. Elo 100 uses the short King's Pawn starter; Elo 1000 uses King's Pawn/Réti for White and Caro-Kann/Sicilian for Black; Elo 2000/3000 use King's Pawn/Réti/English for White and Caro-Kann/Sicilian/French for Black with deeper book depth. Stockfish receives no automatic Elo policy. A manual locked opening takes precedence, and `No Opening` suppresses automatic policy for the current game.
+- Human Mode automatic opening policy is catalog-root-ID based and color-aware. Elo 100 uses only the one-ply `e4` King's Pawn starter for White; Black receives no automatic book policy and follows the opponent before normal Elo 100 selection. Elo 1000 uses King's Pawn and Réti families for either color, but only returns a legal move when the selected color is actually to move (for example, `...e5` after `1.e4` or `...d5` after `1.Nf3`). Elo 2000 uses King's Pawn/Réti/English for White and Caro-Kann/Sicilian/French for Black. Elo 3000 uses Ruy Lopez/Italian/Scotch for White and Caro-Kann/Sicilian/King's Indian for Black. The book-depth limit is checked against the matched catalog ply, so allowed transpositions are not accidentally rejected merely because the live game has more plies. Stockfish receives no automatic Elo policy. A manual locked opening takes precedence, and `No Opening` suppresses automatic policy for the current game.
+
+## Elo-specific opening policy
+
+- Policy roots are stable catalog IDs, not display-name substring matches. CI verifies each root ID, family, and canonical UCI starter/line against the bundled source catalog.
+- The selected color is part of the policy. A policy cannot be applied to a different controlled color, and the global index must still return a legal continuation for the actual side to move.
+- `maxBookPly` is an exclusive limit on the matched catalog variation ply. It is not compared to the live game ply; this preserves legitimate transpositions when enabled.
+- Elo 100 is White-only for the `e4` starter and has no Black book policy. Elo 1000 uses King's Pawn/Réti identities for either color, with color-specific legal responses. Elo 2000 and 3000 have distinct curated three-family repertoires and increasing book depth.
+- If a configured root is missing from the current catalog, policy matching fails closed instead of silently applying a partial repertoire.
 
 ## Human Mode
 

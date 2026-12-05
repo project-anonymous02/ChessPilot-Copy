@@ -373,14 +373,17 @@ class OpeningSuggestionEngine(
         selectedColor: OpeningPlayerColor,
         policy: OpeningPolicy
     ): List<OpeningSuggestion> {
-        if (gamePly > policy.maxPly || policy.repertoireIds.isEmpty()) return emptyList()
-        val allowedFamilies = entriesById.values.asSequence()
-            .filter { it.id in policy.repertoireIds }
-            .map { it.family }
-            .toSet()
-        if (allowedFamilies.isEmpty()) return emptyList()
+        if (selectedColor != policy.playerColor || policy.repertoireIds.isEmpty()) return emptyList()
+        val byId = entriesById
+        // Fail closed if the bundled catalog no longer contains every configured root.
+        if (!byId.keys.containsAll(policy.repertoireIds)) return emptyList()
+        val allowedFamilies = policy.repertoireIds.mapNotNull { byId[it]?.family }.toSet()
+        if (allowedFamilies.size != policy.repertoireIds.size) return emptyList()
         return findCompatibleOpenings(fen, gamePly, selectedColor)
             .filter { it.entry.family in allowedFamilies }
+            // Limit the opening line's own depth. A legal transposition can reach
+            // an earlier catalog position after more live game plies.
+            .filter { it.matchedPly in 0 until policy.maxBookPly }
             .filter { policy.allowTranspositions || !it.transposition }
     }
 
