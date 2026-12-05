@@ -485,7 +485,7 @@ if (openingPickerWaiting) {
         return
     }
 }
-if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openingPickerEnabled && selectedOpening == null && openingPickerSuppressedSessionId != openingSessionKey) {
+if (shouldEngineMoveNow && openingCatalogReady && openingPickerEnabled && selectedOpening == null && openingPickerSuppressedSessionId != openingSessionKey) {
     openingSessionController.markMatching(openingSessionKey, fen)
     status.text = "Mencari opening yang cocok dengan posisi aktual…"
     val playerColor = when (selectedSide) {
