@@ -49,6 +49,9 @@ import com.chesspilot.opening.OpeningMatcher
 import com.chesspilot.opening.OpeningSuggestionEngine
 import com.chesspilot.opening.OpeningSuggestion
 import com.chesspilot.opening.OpeningPlayerColor
+import com.chesspilot.opening.OpeningPolicyResolver
+import com.chesspilot.opening.OpeningSessionController
+import com.chesspilot.opening.OpeningSessionState
 import com.chesspilot.opening.StrictOpeningMoveResolver
 import com.chesspilot.intelligence.ReviewAnalyzer
 import com.chesspilot.intelligence.ReviewMoveInput
@@ -82,9 +85,12 @@ private var selectedOpening: OpeningEntry? = null
 private var openingCatalogReady = false
 private var openingCatalogError: String? = null
 private var openingPickerEnabled = false
-private var openingPickerWaiting = false
+private val openingSessionController = OpeningSessionController()
+private val openingPickerWaiting: Boolean
+    get() = openingSessionController.snapshot().state == OpeningSessionState.WAITING_FOR_SELECTION
 private var openingPickerDialog: AlertDialog? = null
 private var openingPickerSuppressedSessionId: String? = null
+private var openingPolicySuppressedSessionId: String? = null
 private var lastOpeningSyncKey = ""
 private var lastActualOpeningMatch: com.chesspilot.opening.OpeningMatch? = null
 private lateinit var budgetStatusView: TextView
@@ -447,6 +453,7 @@ val activeLiveGame = gameRecorder.games().firstOrNull {
 }
 val gamePlyForOpening = activeLiveGame?.moves?.size ?: fenToPly(fen)
 val openingSessionKey = activeLiveGame?.id ?: intelligenceGameId
+openingSessionController.observe(openingSessionKey, fen)
 val openingMovesForPosition = if (shouldEngineMoveNow && openingCatalogReady) {
     adaptiveOpeningEngine.repertoireCandidateMoves(fen, gamePlyForOpening)
 } else emptySet()
@@ -471,13 +478,15 @@ if (openingPickerWaiting) {
             showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), refreshedSuggestions)
             return
         }
-        openingPickerWaiting = false
+        openingSessionController.cancelWaiting(openingSessionKey, fen)
         status.text = "Posisi berubah dan tidak ada lagi opening yang cocok • Auto Move kembali ke kebijakan normal."
     } else {
         return
     }
 }
 if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openingPickerEnabled && selectedOpening == null && openingPickerSuppressedSessionId != openingSessionKey) {
+    openingSessionController.markMatching(openingSessionKey, fen)
+    status.text = "Mencari opening yang cocok dengan posisi aktual…"
     val playerColor = when (selectedSide) {
         AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
         AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
@@ -493,12 +502,29 @@ if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openi
     if (liveSuggestions.isNotEmpty()) {
         cancelPendingAutoMove()
         engine.stop()
-        openingPickerWaiting = true
+        openingSessionController.waitForSelection(openingSessionKey, fen, liveSuggestions.map { it.entry.id })
         status.text = "Opening cocok ditemukan • menunggu pilihan. Auto Move ditahan, board monitor tetap aktif."
         showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), liveSuggestions)
         return
     }
+    openingSessionController.finishMatchingWithoutSuggestions(openingSessionKey, fen)
 }
+val automaticOpeningColor = when (selectedSide) {
+    AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+    AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+    AutoMoveSide.IGNORE -> null
+}
+val automaticOpeningPolicy = if (
+    shouldEngineMoveNow && useHumanProfile && selectedOpening == null &&
+    openingPolicySuppressedSessionId != openingSessionKey && automaticOpeningColor != null
+) OpeningPolicyResolver.resolve(humanEloProfile, automaticOpeningColor) else null
+val automaticOpeningSuggestions = if (automaticOpeningPolicy != null && automaticOpeningColor != null && openingCatalogReady) {
+    runCatching {
+        openingSuggestionEngine.findPolicyOpenings(fen, gamePlyForOpening, automaticOpeningColor, automaticOpeningPolicy)
+    }.getOrDefault(emptyList())
+} else emptyList()
+val automaticOpeningMoves = automaticOpeningSuggestions.map { it.nextMoveUci.lowercase() }.toSet()
+if (automaticOpeningMoves.isNotEmpty()) openingSessionController.markAutomaticExecution(openingSessionKey, fen)
 val fullmove = fen.split(Regex("\\s+")).getOrNull(5)?.toIntOrNull() ?: 0
 if (lastIntelligenceFullmove > 0 && fullmove in 1 until lastIntelligenceFullmove) {
     cancelEventPlayback()
@@ -652,6 +678,9 @@ if (autoMoveEnabled) {
 val repertoireCandidates = if (openingMovesForPosition.isEmpty()) emptyList() else {
     result.analysis.candidates.filter { it.moveUci.lowercase() in openingMovesForPosition }
 }
+val automaticRepertoireCandidates = if (automaticOpeningMoves.isEmpty()) emptyList() else {
+    result.analysis.candidates.filter { it.moveUci.lowercase() in automaticOpeningMoves }
+}
 val openingProgress = adaptiveOpeningEngine.progress()
 val strictOpeningActive = selectedOpening != null && openingProgress.state in setOf(
     OpeningState.SELECTED, OpeningState.ACTIVE, OpeningState.TRANSPOSITION
@@ -676,6 +705,18 @@ val move = when {
         )?.takeIf { it.lowercase() in openingMovesForPosition }
             ?: strictBookMove
     strictOpeningActive -> strictBookMove
+    automaticOpeningPolicy?.strictBookExecution == true && automaticOpeningMoves.isNotEmpty() && useHumanProfile ->
+        HumanMoveSelector.select(
+            fen, automaticRepertoireCandidates, humanEloProfile,
+            session = autoMove3Coordinator?.humanQualitySnapshot()
+        )?.takeIf { it.lowercase() in automaticOpeningMoves }
+            ?: StrictOpeningMoveResolver.resolve(
+                fen, automaticOpeningSuggestions.firstOrNull()?.nextMoveUci, automaticOpeningMoves
+            )
+    automaticOpeningPolicy?.strictBookExecution == true && automaticOpeningMoves.isNotEmpty() ->
+        StrictOpeningMoveResolver.resolve(
+            fen, automaticOpeningSuggestions.firstOrNull()?.nextMoveUci, automaticOpeningMoves
+        )
     repertoireCandidates.isNotEmpty() && useHumanProfile ->
         HumanMoveSelector.select(
             fen, repertoireCandidates, humanEloProfile,
@@ -1021,6 +1062,11 @@ private fun fenToPly(fen: String): Int {
     return ((fullmove - 1) * 2 + if (blackToMove) 1 else 0).coerceAtLeast(0)
 }
 
+private fun currentOpeningSessionKey(): String = gameRecorder.games().firstOrNull {
+    it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
+        it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
+}?.id ?: intelligenceGameId
+
 private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
     val progress = adaptiveOpeningEngine.evaluatePosition(fen, gamePly)
     if (gamePly == 0) lastActualOpeningMatch = null
@@ -1028,8 +1074,30 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
     if (actualNow != null) lastActualOpeningMatch = actualNow
     val actual = actualNow ?: lastActualOpeningMatch
     val selected = progress.selected
+    openingSessionController.reflectOpeningState(currentOpeningSessionKey(), fen, progress.state)
     val previousOpening = gameId?.let { id -> gameRecorder.games().firstOrNull { it.id == id }?.opening }
-    val syncKey = listOf(fen, selected?.id.orEmpty(), progress.state.name, progress.manuallyCancelled.toString(), humanModeEnabled.toString(), humanEloProfile.name).joinToString("|")
+    syncRecordedOpeningMoveMetadata(gameId, progress)
+    val policyColor = when (selectedSide) {
+        AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+        AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+        AutoMoveSide.IGNORE -> null
+    }
+    val currentSessionId = currentOpeningSessionKey()
+    val automaticPolicy = if (
+        humanModeEnabled && selected == null && policyColor != null &&
+        openingPolicySuppressedSessionId != currentSessionId
+    ) OpeningPolicyResolver.resolve(humanEloProfile, policyColor) else null
+    val policyDescriptor = selected?.let { "MANUAL:${it.id}" }
+        ?: automaticPolicy?.repertoireIds?.sorted()?.joinToString(",")?.let { "AUTO:${humanEloProfile.name}:$it" }
+        ?: if (humanModeEnabled) "NO_AUTOMATIC_POLICY" else "STOCKFISH_NATIVE"
+    val selectionMode = when {
+        selected != null -> "MANUAL_LOCKED"
+        openingPolicySuppressedSessionId == currentSessionId -> "NO_OPENING_FOR_GAME"
+        openingPickerEnabled -> "PICKER_ON"
+        humanModeEnabled -> "AUTOMATIC_POLICY"
+        else -> "STOCKFISH_NATIVE"
+    }
+    val syncKey = listOf(fen, selected?.id.orEmpty(), progress.state.name, progress.manuallyCancelled.toString(), humanModeEnabled.toString(), humanEloProfile.name, policyDescriptor, selectionMode).joinToString("|")
     if (syncKey == lastOpeningSyncKey) {
         updateOpeningButton()
         return
@@ -1039,11 +1107,14 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
         selectedOpeningId = selected?.id,
         selectedOpeningName = selected?.name,
         actualOpeningName = actual?.entry?.name ?: previousOpening?.actualOpeningName,
+        actualOpeningId = actual?.entry?.id ?: previousOpening?.actualOpeningId,
         eco = actual?.entry?.eco ?: previousOpening?.eco,
         variation = actual?.entry?.name?.substringAfter(":", "")?.takeIf(String::isNotBlank) ?: previousOpening?.variation,
         state = progress.state.name,
         lastMatchingPly = progress.lastMatchingPly,
-        manuallyCancelled = progress.manuallyCancelled
+        manuallyCancelled = progress.manuallyCancelled,
+        openingPolicy = policyDescriptor,
+        selectionMode = selectionMode
     )
     if (gameId != null) {
         gameRecorder.updateGameMetadata(
@@ -1055,6 +1126,39 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
     updateOpeningButton()
 }
 
+private fun syncRecordedOpeningMoveMetadata(
+    gameId: String?,
+    progress: com.chesspilot.opening.OpeningProgress
+) {
+    if (gameId.isNullOrBlank() || !openingCatalogReady) return
+    val game = gameRecorder.games().firstOrNull { it.id == gameId } ?: return
+    val move = game.moves.lastOrNull() ?: return
+    if (move.fenBefore.isBlank() || move.uci.isBlank()) return
+    val selected = progress.selected
+    val candidates = runCatching { openingRepository.indexedMatches(move.fenBefore) }
+        .getOrDefault(emptyList())
+        .filter { it.nextMoveUci.equals(move.uci, ignoreCase = true) }
+        .mapNotNull { indexed ->
+            openingRepository.findById(indexed.entryId)?.let { it to indexed }
+        }
+        .filter { (entry, _) -> selected == null || entry.family.equals(selected.family, ignoreCase = true) }
+    val chosen = candidates.maxWithOrNull(
+        compareBy<Pair<OpeningEntry, com.chesspilot.opening.OpeningIndexMatch>> { it.second.ply }
+            .thenBy { it.first.name.length }
+            .thenBy { it.first.eco }
+    )?.first
+    val isBookMove = chosen != null
+    val metadata = com.chesspilot.recording.RecordedOpeningMoveMetadata(
+        openingId = selected?.id ?: chosen?.id,
+        openingName = selected?.name ?: chosen?.family,
+        variationId = chosen?.id,
+        variationName = chosen?.name,
+        isBookMove = isBookMove,
+        wasDeviation = selected != null && progress.state == OpeningState.DEVIATED && !isBookMove
+    )
+    gameRecorder.updateLastMoveOpeningMetadataForMove(gameId, move.uci, metadata)
+}
+
 private fun statusOrDeferOpeningError(message: String) {
     openingCatalogError = message
     if (::status.isInitialized) status.text = "Opening catalog gagal: $message"
@@ -1064,9 +1168,15 @@ private fun updateOpeningButton() {
     if (!::openingButton.isInitialized) return
     val selected = selectedOpening
     val state = adaptiveOpeningEngine.progress().state
+    val sessionState = openingSessionController.snapshot().state
     openingButton.text = when {
         !openingCatalogReady && openingCatalogError != null -> "Pilih Opening: gagal dimuat • ketuk untuk coba lagi"
         !openingCatalogReady -> "Pilih Opening: memuat katalog…"
+        sessionState == OpeningSessionState.MATCHING -> "Opening: mencari kecocokan…"
+        sessionState == OpeningSessionState.WAITING_FOR_SELECTION -> "Opening Picker: menunggu pilihan"
+        sessionState == OpeningSessionState.EXECUTING && selected == null -> "Opening Policy: otomatis"
+        sessionState == OpeningSessionState.COMPLETED -> "Opening: completed"
+        sessionState == OpeningSessionState.DEVIATED -> "Opening: deviated • kembali ke Human Mode"
         selected == null -> "Pilih Opening: No Opening"
         state == OpeningState.CANCELLED -> "Opening: Cancelled • ${selected.name}"
         else -> "Opening: ${selected.name} • ${state.name}"
@@ -1108,7 +1218,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
             text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
             if (!checked && openingPickerWaiting) {
-                openingPickerWaiting = false
+                latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
                 openingPickerDialog?.dismiss()
                 status.text = "Opening Picker OFF • Auto Move dilanjutkan tanpa menunggu pilihan."
                 reanalyzeLatestPosition()
@@ -1190,11 +1300,29 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
     dialog.setOnDismissListener {
         if (openingPickerDialog === dialog) openingPickerDialog = null
     }
+    val expectedGeneration = if (openingPickerWaiting) openingSessionController.snapshot().generation else null
     fun commitSelection(entry: OpeningEntry) {
         cancelPendingAutoMove()
+        val currentFen = latestBoardFen
+        if (currentFen == null) {
+            status.text = "Tidak bisa mengunci opening: posisi papan belum tersedia."
+            return
+        }
+        val sessionId = currentOpeningSessionKey()
+        val accepted = if (expectedGeneration != null) {
+            openingSessionController.select(sessionId, currentFen, expectedGeneration, entry.id)
+        } else {
+            openingSessionController.selectManual(sessionId, currentFen, entry.id)
+            true
+        }
+        if (!accepted) {
+            status.text = "Pilihan opening kedaluwarsa karena posisi berubah. Pilih ulang dari posisi terbaru."
+            dialog.dismiss()
+            return
+        }
         selectedOpening = entry
-        openingPickerWaiting = false
         openingPickerSuppressedSessionId = null
+        openingPolicySuppressedSessionId = null
         adaptiveOpeningEngine.select(entry)
         status.text = "Menyiapkan repertoire ${entry.name} di background…"
         Thread {
@@ -1270,11 +1398,17 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             cancelPendingAutoMove()
             cancelEventPlayback()
             adaptiveOpeningEngine.clear()
-            openingPickerWaiting = false
+            val currentFen = latestBoardFen
+            if (currentFen == null) {
+                status.text = "Tidak bisa memilih No Opening: posisi papan belum tersedia."
+                return@setOnClickListener
+            }
+            openingSessionController.cancel(currentOpeningSessionKey(), currentFen)
             openingPickerSuppressedSessionId = gameRecorder.games().firstOrNull {
                 it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
                     it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
             }?.id ?: intelligenceGameId
+            openingPolicySuppressedSessionId = openingPickerSuppressedSessionId
             selectedOpening = null
             lastOpeningSyncKey = ""
             lastActualOpeningMatch = null
@@ -1288,7 +1422,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             cancelPendingAutoMove()
             cancelEventPlayback()
             adaptiveOpeningEngine.cancel()
-            openingPickerWaiting = false
+            latestBoardFen?.let { openingSessionController.cancel(currentOpeningSessionKey(), it) }
             prefs.edit().putBoolean("opening_manually_cancelled", true).apply()
             updateOpeningButton()
             dialog.dismiss()
@@ -1375,7 +1509,7 @@ private fun setAutoMoveEnabled(enabled: Boolean) {
 cancelPendingAutoMove()
 cancelEventPlayback()
 if (!enabled && openingPickerWaiting) {
-    openingPickerWaiting = false
+    latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
     openingPickerDialog?.dismiss()
 }
 autoMoveEnabled = enabled

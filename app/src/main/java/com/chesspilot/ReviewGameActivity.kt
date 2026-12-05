@@ -243,7 +243,13 @@ class ReviewGameActivity : ComponentActivity() {
                 val moveIndex = turnIndex * 2 + sideIndex
                 val quality = qualityOf(move)
                 val qualityText = quality?.name?.replace('_', ' ') ?: "PENDING"
-                val button = actionButton("${move.san}\n$qualityText", moveQualityColor(quality)) {
+                val openingTag = when {
+                    move.opening?.wasDeviation == true -> "DEVIATION"
+                    move.opening?.isBookMove == true -> "BOOK"
+                    else -> ""
+                }
+                val buttonText = "${move.san}\n$qualityText${if (openingTag.isBlank()) "" else " • $openingTag"}"
+                val button = actionButton(buttonText, moveQualityColor(quality)) {
                     setPosition(moveIndex + 1)
                 }.apply {
                     textSize = 11f
@@ -279,6 +285,8 @@ class ReviewGameActivity : ComponentActivity() {
         val profile = game.humanModeElo
             ?: game.moves.firstNotNullOfOrNull { it.analysis?.humanMode }
             ?: "Not recorded"
+        val bookMoves = game.moves.count { it.opening?.isBookMove == true }
+        val firstDeviation = game.moves.firstOrNull { it.opening?.wasDeviation == true }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -289,6 +297,10 @@ class ReviewGameActivity : ComponentActivity() {
         card.addView(label("Opening: $actualOpening", 13f, WHITE, true))
         card.addView(label("ECO: ${opening?.eco ?: "—"}  •  Variation: ${opening?.variation ?: "—"}", 11f, MUTED).apply { setPadding(0, dp(3), 0, 0) })
         card.addView(label("Human Mode: $profile", 11f, ACCENT).apply { setPadding(0, dp(7), 0, 0) })
+        card.addView(label("Book moves: $bookMoves  •  First deviation: ${firstDeviation?.let { "${it.ply}. ${it.san}" } ?: "None"}", 10f, MUTED).apply { setPadding(0, dp(5), 0, 0) })
+        opening?.openingPolicy?.let { policy ->
+            card.addView(label("Opening policy: $policy  •  Selection: ${opening.selectionMode ?: "—"}", 10f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+        }
         if (opening?.manuallyCancelled == true) {
             card.addView(label("Repertoire dibatalkan manual • identifikasi historis opening tetap dipertahankan", 10f, Color.rgb(225, 176, 104)).apply { setPadding(0, dp(5), 0, 0) })
         } else if (opening != null) {
@@ -412,11 +424,21 @@ class ReviewGameActivity : ComponentActivity() {
         boardView.setPosition(fen)
         moveIndicator.text = "${positionIndex} / ${game.moves.size} ply"
         val move = game.moves.getOrNull(positionIndex - 1)
-        moveLabel.text = if (move == null) "Initial position" else "${(positionIndex + 1) / 2}${if (move.side == "White") "." else "..."} ${move.san}  •  ${move.side}"
+        val openingMove = move?.opening
+        val openingTag = when {
+            openingMove?.wasDeviation == true -> " • OPENING DEVIATION"
+            openingMove?.isBookMove == true -> " • BOOK MOVE"
+            else -> ""
+        }
+        moveLabel.text = if (move == null) "Initial position" else "${(positionIndex + 1) / 2}${if (move.side == "White") "." else "..."} ${move.san}  •  ${move.side}$openingTag"
         val turn = fen.split(' ').getOrNull(1)?.let { if (it == "w") "White" else "Black" } ?: "Unknown"
         val moveMetadata = game.moves.getOrNull(positionIndex - 1)?.analysis
         fenText.text = buildString {
             append("Side to move: $turn\nFEN: $fen\nResult: ${game.result}  •  ${game.recordingStatus}")
+            openingMove?.let {
+                append("\nOpening: ${it.openingName ?: "—"}  •  Variation: ${it.variationName ?: "—"}")
+                append("\nBook move: ${it.isBookMove}  •  Deviation: ${it.wasDeviation}")
+            }
             moveMetadata?.let {
                 append("\nPhase: ${it.phase ?: "—"}  •  Complexity: ${it.complexity ?: "—"}")
                 append("\nEngine: ${it.engineScore ?: "—"}  •  Depth: ${it.searchDepth ?: "—"}")
