@@ -1,6 +1,8 @@
 package com.chesspilot.opening
 
 import com.chesspilot.automation.human.HumanEloProfile
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.move.Move
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,10 +10,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpeningPolicyTest {
-    private val initialFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-    private val afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
-    private val afterNf3 = "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1"
-    private val afterE4E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2"
+    // Build test FENs with the same chess rules engine used by OpeningPathBuilder.
+    // This keeps side-to-move, castling and en-passant fields exact.
+    private val initialFen = Board().getFen()
+    private val afterE4 = fenAfter("e2e4")
+    private val afterNf3 = fenAfter("g1f3")
+    private val afterE4E5 = fenAfter("e2e4", "e7e5")
 
     @Test fun elo100IsWhiteOnlyAndStopsAfterTheKingsPawnStarter() {
         val whitePolicy = OpeningPolicyResolver.resolve(HumanEloProfile.ELO_100, OpeningPlayerColor.WHITE)!!
@@ -97,6 +101,14 @@ class OpeningPolicyTest {
     @Test fun stockfishDoesNotReceiveHumanOpeningPolicy() {
         assertNull(OpeningPolicyResolver.resolve(HumanEloProfile.STOCKFISH, OpeningPlayerColor.WHITE))
         assertNull(OpeningPolicyResolver.resolve(HumanEloProfile.STOCKFISH, OpeningPlayerColor.BLACK))
+    }
+
+    private fun fenAfter(vararg moves: String): String {
+        val board = Board()
+        moves.forEach { uci ->
+            check(board.doMove(Move(uci, board.sideToMove), true)) { "Illegal test move: $uci" }
+        }
+        return board.getFen()
     }
 
     private fun engine(vararg entries: OpeningEntry) = OpeningSuggestionEngine(
