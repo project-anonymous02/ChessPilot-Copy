@@ -431,7 +431,7 @@ class OpeningSuggestionEngine(
                     entry = entry,
                     matchedPly = indexed.ply,
                     nextMoveUci = compatibility.nextMoveUci ?: return@mapNotNull null,
-                    transposition = indexed.ply != gamePly,
+                    transposition = relation == OpeningAlternativeRelation.TRANSPOSITION || indexed.ply != gamePly,
                     alternativeRelation = relation
                 )
             }

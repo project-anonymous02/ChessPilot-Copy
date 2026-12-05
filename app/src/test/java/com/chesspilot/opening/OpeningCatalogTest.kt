@@ -252,6 +252,7 @@ class GenericOpeningAlternativeTest {
         )
         assertEquals(listOf(transposed.id), alternatives.map { it.entry.id })
         assertEquals(OpeningAlternativeRelation.TRANSPOSITION, alternatives.single().alternativeRelation)
+        assertTrue(alternatives.single().transposition)
     }
 
     @Test fun rejectsAlternativeWithIllegalNextMoveEvenWhenCatalogRelationshipMatches() {
