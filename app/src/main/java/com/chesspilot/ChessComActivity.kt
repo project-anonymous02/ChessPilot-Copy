@@ -1226,25 +1226,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(8), dp(16), dp(4))
     }
-    val pickerSwitch = Switch(this).apply {
-        text = "Opening Picker: ON (tunggu pilihan saat opening cocok)"
-        setTextColor(Color.WHITE)
-        isChecked = openingPickerEnabled
-        setOnCheckedChangeListener { _, checked ->
-            openingPickerEnabled = checked
-            if (checked) openingPickerSuppressedSessionId = null
-            prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
-            text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
-            if (!checked && openingPickerWaiting) {
-                latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
-                openingPickerDialog?.dismiss()
-                updateOpeningButton()
-                status.text = "Opening Picker OFF • Auto Move dilanjutkan tanpa menunggu pilihan."
-                reanalyzeLatestPosition()
-            }
-        }
-    }
-    pickerSwitch.text = if (openingPickerEnabled) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
     val liveSuggestions = suppliedSuggestions.ifEmpty {
         val fen = latestBoardFen
         val color = when (selectedSide) {
@@ -1256,6 +1237,43 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             openingSuggestionEngine.findCompatibleOpenings(fen, fenToPly(fen), color)
         }.getOrDefault(emptyList()) else emptyList()
     }
+    var expectedGeneration: Long? = if (openingPickerWaiting) openingSessionController.snapshot().generation else null
+    val pickerSwitch = Switch(this).apply {
+        text = "Opening Picker: ON (tunggu pilihan saat opening cocok)"
+        setTextColor(Color.WHITE)
+        isChecked = openingPickerEnabled
+        setOnCheckedChangeListener { _, checked ->
+            openingPickerEnabled = checked
+            prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
+            text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
+            if (checked) {
+                openingPickerSuppressedSessionId = null
+                val currentFen = latestBoardFen
+                if (autoMoveEnabled && selectedOpening == null && currentFen != null && liveSuggestions.isNotEmpty()) {
+                    // The picker is already visible: turn it into the live waiting picker
+                    // instead of opening a duplicate dialog.
+                    cancelPendingAutoMove()
+                    engine.stop()
+                    val waiting = openingSessionController.waitForSelection(
+                        currentOpeningSessionKey(), currentFen, liveSuggestions.map { it.entry.id }
+                    )
+                    expectedGeneration = waiting.generation
+                    updateOpeningButton()
+                    status.text = "Opening cocok ditemukan • Auto Move ditahan sampai pilihan dikonfirmasi. Board monitor tetap aktif."
+                } else if (autoMoveEnabled && liveSuggestions.isEmpty()) {
+                    reanalyzeLatestPosition()
+                }
+            } else if (openingPickerWaiting) {
+                latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
+                expectedGeneration = null
+                openingPickerDialog?.dismiss()
+                updateOpeningButton()
+                status.text = "Opening Picker OFF • Auto Move dilanjutkan tanpa menunggu pilihan."
+                reanalyzeLatestPosition()
+            }
+        }
+    }
+    pickerSwitch.text = if (openingPickerEnabled) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
     val suggestionSummary = TextView(this).apply {
         text = if (liveSuggestions.isEmpty()) "Tidak ada opening yang cocok dengan posisi saat ini. Gunakan pencarian untuk memilih manual."
         else "OPENING YANG COCOK (${liveSuggestions.size})\n" + liveSuggestions.take(8).joinToString("\n") {
@@ -1319,7 +1337,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
     dialog.setOnDismissListener {
         if (openingPickerDialog === dialog) openingPickerDialog = null
     }
-    val expectedGeneration = if (openingPickerWaiting) openingSessionController.snapshot().generation else null
     fun commitSelection(entry: OpeningEntry) {
         cancelPendingAutoMove()
         val currentFen = latestBoardFen
@@ -1363,8 +1380,9 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             }
         }
         val sessionId = currentOpeningSessionKey()
-        val accepted = if (expectedGeneration != null) {
-            openingSessionController.select(sessionId, currentFen, expectedGeneration, entry.id)
+        val selectionGeneration = expectedGeneration
+        val accepted = if (selectionGeneration != null) {
+            openingSessionController.select(sessionId, currentFen, selectionGeneration, entry.id)
         } else {
             openingSessionController.selectManual(sessionId, currentFen, entry.id)
             true
@@ -1441,7 +1459,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                         .setNegativeButton("NO", null)
                         .show()
                 } else {
-                    status.text = "Tidak ada kelanjutan atau alternatif satu-family yang tervalidasi untuk ${entry.name} pada posisi dan warna ini."
+                    status.text = "Tidak ada alternatif yang terbukti terhubung dengan ${entry.name} dan memiliki kelanjutan legal untuk warna serta posisi saat ini. Pilihan sebelumnya tidak diubah."
                 }
                 return@setOnItemClickListener
             }

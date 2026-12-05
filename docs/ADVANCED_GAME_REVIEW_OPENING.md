@@ -107,3 +107,4 @@
 - The Caro-Kann: Alien Gambit entry is retained as a verified catalog example (`B15-1166`), but it does not define the algorithm. Other opening families use the same resolver.
 - The picker revalidates the current FEN and selected entry immediately before committing a selection. If the board changed while a confirmation was open, the stale choice is rejected and the picker is refreshed.
 - YES commits only the revalidated candidate. NO dismisses the alternative confirmation and leaves the original picker and previous selected repertoire unchanged.
+- Enabling the picker from an already-open manual picker promotes that same dialog to the live waiting state when current-position suggestions exist; it cancels a pending Auto Move submission without opening a duplicate dialog. Disabling it invalidates the waiting generation before Auto Move is resumed.

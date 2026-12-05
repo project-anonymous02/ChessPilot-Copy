@@ -80,4 +80,16 @@ class OpeningSessionControllerTest {
         assertEquals(OpeningSessionState.CANCELLED, controller.snapshot().state)
         assertTrue(controller.snapshot().suggestedOpeningIds.isEmpty())
     }
+
+    @Test fun pickerCanBeDisabledAndReenabledWithoutAcceptingStaleSelection() {
+        val controller = OpeningSessionController()
+        val firstWait = controller.waitForSelection("game-1", fenA, listOf("opening-a"))
+        controller.cancelWaiting("game-1", fenA)
+        val secondWait = controller.waitForSelection("game-1", fenA, listOf("opening-b"))
+
+        assertFalse(controller.select("game-1", fenA, firstWait.generation, "opening-a"))
+        assertTrue(controller.select("game-1", fenA, secondWait.generation, "opening-b"))
+        assertEquals("opening-b", controller.snapshot().selectedOpeningId)
+        assertEquals(OpeningSessionState.LOCKED, controller.snapshot().state)
+    }
 }
