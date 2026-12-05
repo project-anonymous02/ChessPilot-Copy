@@ -28,6 +28,17 @@ class OpeningSessionControllerTest {
         assertEquals(fenB, controller.snapshot().fen)
     }
 
+    @Test fun pickerWaitsForSelectedColorTurnBeforeRefreshingSuggestions() {
+        val controller = OpeningSessionController()
+        controller.waitForSelection("game-1", fenA, listOf("opening-a"))
+        controller.observe("game-1", fenB)
+        controller.waitForTurn("game-1", fenB)
+        assertEquals(OpeningSessionState.WAITING_FOR_TURN, controller.snapshot().state)
+        val refreshed = controller.waitForSelection("game-1", "position-c", listOf("opening-b"))
+        assertEquals(OpeningSessionState.WAITING_FOR_SELECTION, refreshed.state)
+        assertTrue(controller.select("game-1", "position-c", refreshed.generation, "opening-b"))
+    }
+
     @Test fun changedGameInvalidatesAnOlderPickerGeneration() {
         val controller = OpeningSessionController()
         val waiting = controller.waitForSelection("game-1", fenA, listOf("opening-a"))

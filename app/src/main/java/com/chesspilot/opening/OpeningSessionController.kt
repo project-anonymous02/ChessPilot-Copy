@@ -4,6 +4,7 @@ enum class OpeningSessionState {
     IDLE,
     MATCHING,
     WAITING_FOR_SELECTION,
+    WAITING_FOR_TURN,
     LOCKED,
     EXECUTING,
     COMPLETED,
@@ -41,11 +42,10 @@ class OpeningSessionController {
                 state = OpeningSessionState.IDLE
             )
         } else if (current.fen != fen) {
-            val wasWaiting = current.state == OpeningSessionState.WAITING_FOR_SELECTION
             current = current.copy(
                 generation = current.generation + 1,
                 fen = fen,
-                state = if (wasWaiting) OpeningSessionState.WAITING_FOR_SELECTION else current.state,
+                state = current.state,
                 suggestedOpeningIds = emptySet()
             )
         }
@@ -55,7 +55,7 @@ class OpeningSessionController {
     @Synchronized
     fun markMatching(sessionId: String, fen: String) {
         observe(sessionId, fen)
-        if (current.state != OpeningSessionState.WAITING_FOR_SELECTION) {
+        if (current.state !in setOf(OpeningSessionState.WAITING_FOR_SELECTION, OpeningSessionState.WAITING_FOR_TURN)) {
             current = current.copy(state = OpeningSessionState.MATCHING, suggestedOpeningIds = emptySet())
         }
     }
@@ -66,6 +66,16 @@ class OpeningSessionController {
         if (current.state == OpeningSessionState.MATCHING) {
             current = current.copy(state = OpeningSessionState.IDLE, suggestedOpeningIds = emptySet())
         }
+    }
+
+    @Synchronized
+    fun waitForTurn(sessionId: String, fen: String) {
+        observe(sessionId, fen)
+        current = current.copy(
+            generation = current.generation + 1,
+            state = OpeningSessionState.WAITING_FOR_TURN,
+            suggestedOpeningIds = emptySet()
+        )
     }
 
     @Synchronized
@@ -126,7 +136,7 @@ class OpeningSessionController {
     @Synchronized
     fun cancelWaiting(sessionId: String, fen: String) {
         observe(sessionId, fen)
-        if (current.state == OpeningSessionState.WAITING_FOR_SELECTION) {
+        if (current.state in setOf(OpeningSessionState.WAITING_FOR_SELECTION, OpeningSessionState.WAITING_FOR_TURN)) {
             current = current.copy(
                 generation = current.generation + 1,
                 state = OpeningSessionState.CANCELLED,
@@ -138,7 +148,7 @@ class OpeningSessionController {
     @Synchronized
     fun markAutomaticExecution(sessionId: String, fen: String) {
         observe(sessionId, fen)
-        if (current.state != OpeningSessionState.WAITING_FOR_SELECTION && current.state != OpeningSessionState.CANCELLED) {
+        if (current.state !in setOf(OpeningSessionState.WAITING_FOR_SELECTION, OpeningSessionState.WAITING_FOR_TURN, OpeningSessionState.CANCELLED)) {
             current = current.copy(state = OpeningSessionState.EXECUTING, selectedOpeningId = null)
         }
     }
@@ -146,7 +156,7 @@ class OpeningSessionController {
     @Synchronized
     fun reflectOpeningState(sessionId: String, fen: String, openingState: OpeningState) {
         observe(sessionId, fen)
-        if (current.state == OpeningSessionState.WAITING_FOR_SELECTION && openingState == OpeningState.NOT_STARTED) return
+        if (current.state in setOf(OpeningSessionState.WAITING_FOR_SELECTION, OpeningSessionState.WAITING_FOR_TURN) && openingState == OpeningState.NOT_STARTED) return
         val mapped = when (openingState) {
             OpeningState.NOT_STARTED -> OpeningSessionState.IDLE
             OpeningState.SELECTED -> OpeningSessionState.LOCKED
