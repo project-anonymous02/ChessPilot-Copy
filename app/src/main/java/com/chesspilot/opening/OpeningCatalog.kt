@@ -129,6 +129,9 @@ class OpeningRepository(context: Context) {
     }
 
     fun all(): List<OpeningEntry> = entries
+    private val entryById: Map<String, OpeningEntry> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        entries.associateBy { it.id }
+    }
 
     private val pathCache = java.util.concurrent.ConcurrentHashMap<String, List<OpeningPosition>>()
     private val familyCacheLock = Any()
@@ -232,7 +235,7 @@ class OpeningRepository(context: Context) {
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
-    fun findById(id: String?): OpeningEntry? = id?.let { value -> entries.firstOrNull { it.id == value } }
+    fun findById(id: String?): OpeningEntry? = id?.let(entryById::get)
 
     fun search(query: String, limit: Int = 100): List<OpeningEntry> {
         val normalized = query.trim().lowercase()
@@ -574,20 +577,17 @@ class AdaptiveOpeningEngine(
         return matcher.repertoireMoves(fen, progress.selected, cachedOnly = true)
     }
 
-    fun identifyActualOpening(fen: String, gamePly: Int): OpeningMatch? {
-        val entriesById = repository.all().associateBy { it.id }
-        return repository.indexedMatches(fen).asSequence()
+    fun identifyActualOpening(fen: String, gamePly: Int): OpeningMatch? =
+        repository.indexedMatches(fen).asSequence()
             .mapNotNull { indexed ->
-                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                val entry = repository.findById(indexed.entryId) ?: return@mapNotNull null
                 OpeningMatch(entry, indexed.ply, indexed.nextMoveUci.takeIf(String::isNotBlank), indexed.ply != gamePly)
             }
             .maxWithOrNull(compareBy<OpeningMatch> { it.matchedPly }
                 .thenBy { it.nextMoveUci != null }
                 .thenBy { it.entry.name.length }
                 .thenBy { it.entry.eco })
-    }
 }
-
 
 /** Resolves a strict book move only when the move is legal in the exact current FEN. */
 object StrictOpeningMoveResolver {
