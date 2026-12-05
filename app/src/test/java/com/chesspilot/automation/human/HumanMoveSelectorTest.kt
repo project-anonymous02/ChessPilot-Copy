@@ -53,8 +53,8 @@ class HumanMoveSelectorTest {
             val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_100, Random(seed))
             if (selected != "e2e4") nonBest++ else best++
         }
-        assertTrue("Expected frequent weaker moves, got $nonBest/500", nonBest >= 470)
-        assertTrue("Elo 100 best moves must remain very rare, got $best/500", best <= 30)
+        assertTrue("Expected frequent weaker moves, got $nonBest/500", nonBest >= 480)
+        assertTrue("Elo 100 best moves must remain very rare, got $best/500", best <= 20)
     }
 
     @Test
@@ -67,7 +67,7 @@ class HumanMoveSelectorTest {
             if (selected != "e2e4") nonBest++ else best++
             assertTrue(selected in setOf("e2e4", "d2d4", "c2c4", "g1f3", "b1c3"))
         }
-        assertTrue("Elo 1000 should usually choose a non-best candidate, got $nonBest/500", nonBest >= 460)
+        assertTrue("Elo 1000 should usually choose a non-best candidate, got $nonBest/500", nonBest >= 470)
         assertTrue("Elo 1000 best moves must remain rare, got $best/500", best in 10..40)
     }
 
