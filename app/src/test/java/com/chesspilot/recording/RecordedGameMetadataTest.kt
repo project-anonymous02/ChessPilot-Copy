@@ -2,7 +2,9 @@ package com.chesspilot.recording
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class RecordedGameMetadataTest {
     @Test fun legacyMoveDefaultsToNoAnalysisMetadata() {
@@ -92,6 +94,14 @@ class RecordedGameMetadataTest {
     @Test fun moveFenBeforeDefaultsForLegacyRecords() {
         val move = RecordedMove(1, "White", "e4", "e2e4", "fen-after", 100L)
         assertEquals("", move.fenBefore)
+    }
+
+    @Test fun corruptArchiveMoveStructureIsRejectedInsteadOfSilentlyDropped() {
+        assertTrue(runCatching { GameArchiveIntegrity.missingMovesArray() }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { GameArchiveIntegrity.invalidMoveObject(2) }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { GameArchiveIntegrity.requiredMoveField(1, "UCI", "") }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { GameArchiveIntegrity.requiredMoveField(1, "fenAfter", "   ") }.exceptionOrNull() is IOException)
+        assertEquals("e2e4", GameArchiveIntegrity.requiredMoveField(1, "UCI", "e2e4"))
     }
 
     @Test fun localSimulationSourceIsDistinct() {

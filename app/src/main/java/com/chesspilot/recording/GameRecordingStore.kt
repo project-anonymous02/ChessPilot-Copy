@@ -8,6 +8,21 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
+/** Pure integrity guards shared by archive decoding and unit tests. */
+object GameArchiveIntegrity {
+    fun missingMovesArray(): Nothing = throw IOException(
+        "Entri game tidak memiliki array moves; arsip ditolak agar riwayat tidak hilang"
+    )
+
+    fun invalidMoveObject(index: Int): Nothing = throw IOException(
+        "Move record ke-$index bukan objek JSON; arsip ditolak"
+    )
+
+    fun requiredMoveField(index: Int, field: String, value: String): String =
+        value.takeIf(String::isNotBlank)
+            ?: throw IOException("Move record ke-$index tidak memiliki $field")
+}
+
 /** Atomic, app-private persistence for active and completed recordings. */
 class GameRecordingStore(context: Context) {
     private val archiveFile = File(context.filesDir, "chesspilot_recorded_games.json")
@@ -179,8 +194,7 @@ class GameRecordingStore(context: Context) {
         })
 
     private fun decodeGame(json: JSONObject): RecordedGame {
-        val moves = json.optJSONArray("moves")
-            ?: throw IOException("Entri game tidak memiliki array moves; arsip ditolak agar riwayat tidak hilang")
+        val moves = json.optJSONArray("moves") ?: GameArchiveIntegrity.missingMovesArray()
         return RecordedGame(
             id = json.getString("id"),
             createdAtMs = json.optLong("createdAtMs"),
@@ -189,12 +203,9 @@ class GameRecordingStore(context: Context) {
             moves = buildList {
                 var previousFen = json.getString("initialFen")
                 for (index in 0 until moves.length()) {
-                    val item = moves.optJSONObject(index)
-                        ?: throw IOException("Move record ke-$index bukan objek JSON; arsip ditolak")
-                    val moveUci = item.optString("uci").takeIf(String::isNotBlank)
-                        ?: throw IOException("Move record ke-$index tidak memiliki UCI")
-                    val moveFenAfter = item.optString("fenAfter").takeIf(String::isNotBlank)
-                        ?: throw IOException("Move record ke-$index tidak memiliki fenAfter")
+                    val item = moves.optJSONObject(index) ?: GameArchiveIntegrity.invalidMoveObject(index)
+                    val moveUci = GameArchiveIntegrity.requiredMoveField(index, "UCI", item.optString("uci"))
+                    val moveFenAfter = GameArchiveIntegrity.requiredMoveField(index, "fenAfter", item.optString("fenAfter"))
                     add(RecordedMove(
                         ply = item.optInt("ply", index + 1),
                         side = item.optString("side", ""),
