@@ -38,6 +38,23 @@ def main() -> None:
     if not isinstance(entries, list) or not entries:
         fail("source catalog has no entries")
 
+    policy_roots = {
+        "B00-836": "King's Pawn Game",
+        "A09-270": "Réti Opening",
+        "A10-279": "English Opening",
+        "B10-1085": "Caro-Kann Defense",
+        "B20-1195": "Sicilian Defense",
+        "C00-1604": "French Defense",
+    }
+    entries_by_id = {str(entry.get("id")): entry for entry in entries if isinstance(entry, dict)}
+    for root_id, expected_family in policy_roots.items():
+        root = entries_by_id.get(root_id)
+        if root is None:
+            fail(f"Human Mode opening policy root is missing from catalog: {root_id}")
+        actual_family = str(root.get("family") or root.get("name") or "")
+        if actual_family != expected_family:
+            fail(f"opening policy root {root_id} family changed: {actual_family!r} != {expected_family!r}")
+
     expected: dict[str, set[str]] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("name"):

@@ -91,7 +91,6 @@ private val openingPickerWaiting: Boolean
         OpeningSessionState.WAITING_FOR_SELECTION, OpeningSessionState.WAITING_FOR_TURN
     )
 private var openingPickerDialog: AlertDialog? = null
-private var openingPickerWaitingColor: OpeningPlayerColor? = null
 private var openingPickerSuppressedSessionId: String? = null
 private var openingPolicySuppressedSessionId: String? = null
 private var lastOpeningSyncKey = ""
@@ -461,42 +460,33 @@ val openingMovesForPosition = if (shouldEngineMoveNow && openingCatalogReady) {
     adaptiveOpeningEngine.repertoireCandidateMoves(fen, gamePlyForOpening)
 } else emptySet()
 if (openingPickerWaiting) {
-    val currentWaitingColor = when (selectedSide) {
-        AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
-        AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
-        AutoMoveSide.IGNORE -> null
-    }
-    val pickerContextChanged = previousObservedFen != fen || currentWaitingColor != openingPickerWaitingColor
-    if (pickerContextChanged) {
+    if (previousObservedFen != fen) {
         openingPickerDialog?.dismiss()
-        if (currentWaitingColor == null) {
-            openingSessionController.cancelWaiting(openingSessionKey, fen)
-            openingPickerWaitingColor = null
+        if (!shouldEngineMoveNow) {
+            openingSessionController.waitForTurn(openingSessionKey, fen)
             updateOpeningButton()
-            status.text = "Opening Picker dihentikan: warna yang dipilih tidak lagi spesifik."
-        } else {
-            if (!shouldEngineMoveNow) {
-                openingSessionController.waitForTurn(openingSessionKey, fen)
-                openingPickerWaitingColor = currentWaitingColor
-                updateOpeningButton()
-                status.text = "Posisi berubah • Opening Picker menunggu giliran warna yang dipilih sebelum memperbarui saran."
-                return
-            }
-            val refreshedSuggestions = runCatching {
-                openingSuggestionEngine.findCompatibleOpenings(fen, gamePlyForOpening, currentWaitingColor)
-            }.getOrDefault(emptyList())
-            if (refreshedSuggestions.isNotEmpty()) {
-                openingSessionController.waitForSelection(openingSessionKey, fen, refreshedSuggestions.map { it.entry.id })
-                openingPickerWaitingColor = currentWaitingColor
-                updateOpeningButton()
-                showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), refreshedSuggestions)
-                return
-            }
-            openingSessionController.cancelWaiting(openingSessionKey, fen)
-            openingPickerWaitingColor = null
-            updateOpeningButton()
-            status.text = "Posisi berubah dan tidak ada lagi opening yang cocok • Auto Move kembali ke kebijakan normal."
+            status.text = "Posisi berubah • Opening Picker menunggu giliran warna yang dipilih sebelum memperbarui saran."
+            return
         }
+        val waitingColor = when (selectedSide) {
+            AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+            AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+            AutoMoveSide.IGNORE -> null
+        }
+        val refreshedSuggestions = waitingColor?.let { color ->
+            runCatching { openingSuggestionEngine.findCompatibleOpenings(fen, gamePlyForOpening, color) }
+                .getOrDefault(emptyList())
+        }.orEmpty()
+        openingPickerDialog?.dismiss()
+        if (refreshedSuggestions.isNotEmpty()) {
+            openingSessionController.waitForSelection(openingSessionKey, fen, refreshedSuggestions.map { it.entry.id })
+            updateOpeningButton()
+            showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), refreshedSuggestions)
+            return
+        }
+        openingSessionController.cancelWaiting(openingSessionKey, fen)
+        updateOpeningButton()
+        status.text = "Posisi berubah dan tidak ada lagi opening yang cocok • Auto Move kembali ke kebijakan normal."
     } else {
         return
     }
@@ -521,7 +511,6 @@ if (shouldEngineMoveNow && openingCatalogReady && openingPickerEnabled && select
         cancelPendingAutoMove()
         engine.stop()
         openingSessionController.waitForSelection(openingSessionKey, fen, liveSuggestions.map { it.entry.id })
-        openingPickerWaitingColor = playerColor
         updateOpeningButton()
         status.text = "Opening cocok ditemukan • menunggu pilihan. Auto Move ditahan, board monitor tetap aktif."
         showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), liveSuggestions)
@@ -1244,7 +1233,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
             if (!checked && openingPickerWaiting) {
                 latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
-                openingPickerWaitingColor = null
                 openingPickerDialog?.dismiss()
                 updateOpeningButton()
                 status.text = "Opening Picker OFF • Auto Move dilanjutkan tanpa menunggu pilihan."
@@ -1305,9 +1293,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
     list.adapter = adapter
     fun refresh(query: String) {
         val searched = openingRepository.search(query, limit = 180)
-        val suggested = liveSuggestions.map { it.entry }
-        val prioritized = if (query.isBlank()) suggested + searched else searched + suggested
-        results = prioritized.distinctBy { it.id }.take(200)
+        results = (liveSuggestions.map { it.entry } + searched).distinctBy { it.id }.take(200)
         adapter.clear()
         adapter.addAll(results)
         adapter.notifyDataSetChanged()
@@ -1350,7 +1336,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             return
         }
         selectedOpening = entry
-        openingPickerWaitingColor = null
         openingPickerSuppressedSessionId = null
         openingPolicySuppressedSessionId = null
         adaptiveOpeningEngine.select(entry)
@@ -1434,7 +1419,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                 return@setOnClickListener
             }
             openingSessionController.cancel(currentOpeningSessionKey(), currentFen)
-            openingPickerWaitingColor = null
             openingPickerSuppressedSessionId = gameRecorder.games().firstOrNull {
                 it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
                     it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
@@ -1454,7 +1438,6 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             cancelEventPlayback()
             adaptiveOpeningEngine.cancel()
             latestBoardFen?.let { openingSessionController.cancel(currentOpeningSessionKey(), it) }
-            openingPickerWaitingColor = null
             prefs.edit().putBoolean("opening_manually_cancelled", true).apply()
             updateOpeningButton()
             dialog.dismiss()
@@ -1542,7 +1525,6 @@ cancelPendingAutoMove()
 cancelEventPlayback()
 if (!enabled && openingPickerWaiting) {
     latestBoardFen?.let { openingSessionController.cancelWaiting(currentOpeningSessionKey(), it) }
-    openingPickerWaitingColor = null
     openingPickerDialog?.dismiss()
     updateOpeningButton()
 }
