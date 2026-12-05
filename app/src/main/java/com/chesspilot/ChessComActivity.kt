@@ -1327,6 +1327,41 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
             status.text = "Tidak bisa mengunci opening: posisi papan belum tersedia."
             return
         }
+        val selectedColor = when (selectedSide) {
+            AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+            AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+            AutoMoveSide.IGNORE -> null
+        }
+        val sideToMove = currentFen.trim().split(Regex("\\s+")).getOrNull(1)
+        val currentTurnColor = when (sideToMove) {
+            "w" -> OpeningPlayerColor.WHITE
+            "b" -> OpeningPlayerColor.BLACK
+            else -> null
+        }
+        // Revalidate the selected catalog line against the exact current board,
+        // including when the opponent is to move. The next book move must belong
+        // to the actual side-to-move and remain legal before the selection is locked.
+        if (selectedColor != null) {
+            if (currentTurnColor == null) {
+                status.text = "Tidak bisa mengunci opening: FEN terbaru tidak memiliki giliran yang valid."
+                return
+            }
+            val currentMatches = runCatching { openingRepository.indexedMatches(currentFen) }
+                .getOrElse {
+                    status.text = "Tidak bisa memverifikasi opening pada posisi terbaru: ${it.message ?: it.javaClass.simpleName}"
+                    return
+                }
+            val selectedMatch = currentMatches.firstOrNull { it.entryId == entry.id }
+            val validation = com.chesspilot.opening.OpeningCompatibilityResolver.resolve(
+                currentFen, currentTurnColor, selectedMatch
+            )
+            if (!validation.compatible) {
+                status.text = "Pilihan ${entry.name} tidak lagi cocok dengan posisi terbaru (${validation.status}). Pilih ulang dari saran terkini."
+                dialog.dismiss()
+                showOpeningPicker(prefs)
+                return
+            }
+        }
         val sessionId = currentOpeningSessionKey()
         val accepted = if (expectedGeneration != null) {
             openingSessionController.select(sessionId, currentFen, expectedGeneration, entry.id)
@@ -1387,12 +1422,14 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                 )
                 if (alternatives.isNotEmpty()) {
                     val alternativesText = alternatives.take(8).joinToString("\n") {
-                        "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}"
+                        "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci} • ${it.alternativeRelation?.name?.lowercase()?.replace('_', ' ')}"
                     }
                     AlertDialog.Builder(this)
-                        .setTitle("Opening tidak kompatibel dengan warna saat ini")
-                        .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada giliran warna yang dipilih.\n\nAlternatif valid dari family yang sama:\n$alternativesText\n\nPilih alternatif yang ingin dimainkan.")
-                        .setItems(alternatives.take(8).map { "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}" }.toTypedArray()) { _, index ->
+                        .setTitle("Alternatif Opening yang Kompatibel")
+                        .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada posisi ini. Berikut alternatif yang terhubung melalui family, urutan langkah bersama, atau transposisi, dan memiliki langkah legal untuk warna yang dipilih:\n\n$alternativesText\n\nPilih alternatif untuk melihat konfirmasi. NO akan mengembalikan lu ke opening picker tanpa mengubah pilihan sebelumnya.")
+                        .setItems(alternatives.take(8).map {
+                            "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci} • ${it.alternativeRelation?.name?.lowercase()?.replace('_', ' ')}"
+                        }.toTypedArray()) { _, index ->
                             val chosen = alternatives.getOrNull(index) ?: return@setItems
                             AlertDialog.Builder(this)
                                 .setTitle("Konfirmasi Opening")

@@ -1,5 +1,7 @@
 package com.chesspilot.opening
 
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.move.Move
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -156,30 +158,110 @@ class OpeningCompatibilityResolverTest {
 }
 
 class GenericOpeningAlternativeTest {
-    private val afterE4E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
-
-    private fun entry(id: String, name: String, family: String) = OpeningEntry(
-        id, "C00", name, family, "black", emptyList(), emptyList(),
+    private fun entry(
+        id: String,
+        name: String,
+        family: String,
+        moves: List<String>
+    ) = OpeningEntry(
+        id, "C00", name, family, "either", moves, emptyList(),
         "", emptyList(), emptyList(), emptyList(), "", "", 2, ""
     )
 
-    @Test fun alternativesAreDiscoveredBySharedCatalogFamilyForAnyOpeningName() {
-        val selected = entry("selected", "Selected Defense", "Shared Family")
-        val related = entry("related", "Related Gambit", "Shared Family")
-        val unrelated = entry("unrelated", "Different Opening", "Other Family")
+    private fun fenAfter(vararg moves: String): String {
+        val board = Board()
+        moves.forEach { uci ->
+            check(board.doMove(Move(uci, board.sideToMove), true)) { "Illegal test move: $uci" }
+        }
+        return board.getFen()
+    }
+
+    @Test fun caroKannAlienGambitIsFoundFromVerifiedFamilyAndLegalContinuation() {
+        val selected = entry(
+            "B10-1085", "Caro-Kann Defense", "Caro-Kann Defense",
+            listOf("e2e4", "c7c6")
+        )
+        val alien = entry(
+            "B15-1166", "Caro-Kann Defense: Alien Gambit", "Caro-Kann Defense",
+            listOf("e2e4", "c7c6", "d2d4", "d7d5", "b1c3", "d5e4", "c3e4", "g8f6", "e4g5", "h7h6", "g5f7")
+        )
+        val alienPosition = fenAfter(
+            "e2e4", "c7c6", "d2d4", "d7d5", "b1c3", "d5e4", "c3e4", "g8f6", "e4g5", "h7h6"
+        )
         val engine = OpeningSuggestionEngine(
-            { listOf(selected, related, unrelated) },
+            { listOf(selected, alien) },
+            { listOf(OpeningIndexMatch(alien.id, 10, "g5f7")) }
+        )
+
+        val alternatives = engine.findCompatibleAlternatives(
+            selected, alienPosition, 10, OpeningPlayerColor.WHITE
+        )
+        assertEquals(listOf(alien.id), alternatives.map { it.entry.id })
+        assertEquals("g5f7", alternatives.single().nextMoveUci)
+        assertEquals(OpeningAlternativeRelation.SAME_FAMILY, alternatives.single().alternativeRelation)
+    }
+
+    @Test fun sharedMovePrefixFindsAlternativesAcrossDifferentOpeningFamilies() {
+        val selected = entry("B00-root", "King's Pawn Game", "King's Pawn Game", listOf("e2e4"))
+        val ruy = entry(
+            "C60-line", "Ruy Lopez", "Ruy Lopez",
+            listOf("e2e4", "e7e5", "g1f3", "b8c6", "f1b5")
+        )
+        val unrelated = entry("D00-line", "Queen's Pawn", "Queen's Pawn", listOf("d2d4", "d7d5"))
+        val position = fenAfter("e2e4", "e7e5", "g1f3", "b8c6")
+        val engine = OpeningSuggestionEngine(
+            { listOf(selected, ruy, unrelated) },
             { listOf(
-                OpeningIndexMatch(selected.id, 2, ""),
-                OpeningIndexMatch(related.id, 2, "g1f3"),
+                OpeningIndexMatch(ruy.id, 4, "f1b5"),
                 OpeningIndexMatch(unrelated.id, 2, "d2d4")
             ) }
         )
 
         val alternatives = engine.findCompatibleAlternatives(
-            selected, afterE4E5, 2, OpeningPlayerColor.WHITE
+            selected, position, 4, OpeningPlayerColor.WHITE
         )
-        assertEquals(listOf("related"), alternatives.map { it.entry.id })
-        assertEquals("g1f3", alternatives.single().nextMoveUci)
+        assertEquals(listOf(ruy.id), alternatives.map { it.entry.id })
+        assertEquals(OpeningAlternativeRelation.SHARED_MOVE_PREFIX, alternatives.single().alternativeRelation)
+    }
+
+    @Test fun samePositionDifferentMoveOrderIsRecognizedAsTransposition() {
+        val firstLine = listOf("g1f3", "d7d5", "g2g3", "g8f6", "f1g2", "e7e6", "e1g1", "f8e7")
+        val secondLine = listOf("g2g3", "d7d5", "f1g2", "g8f6", "g1f3", "e7e6", "e1g1", "f8e7", "d2d4")
+        val selected = entry("line-a", "Réti move order", "Réti Opening", firstLine)
+        val transposed = entry("line-b", "King's Indian move order", "King's Indian Defense", secondLine)
+        val position = fenAfter(*firstLine.toTypedArray())
+        val alternateBoard = Board().apply {
+            secondLine.dropLast(1).forEach { uci ->
+                check(doMove(Move(uci, sideToMove), true)) { "Illegal transposition test move: $uci" }
+            }
+        }
+        assertEquals(
+            OpeningMatcher.positionKey(position),
+            OpeningMatcher.positionKey(alternateBoard.getFen())
+        )
+        val engine = OpeningSuggestionEngine(
+            { listOf(selected, transposed) },
+            { listOf(
+                OpeningIndexMatch(selected.id, firstLine.size, ""),
+                OpeningIndexMatch(transposed.id, secondLine.size - 1, "d2d4")
+            ) }
+        )
+
+        val alternatives = engine.findCompatibleAlternatives(
+            selected, position, firstLine.size, OpeningPlayerColor.WHITE
+        )
+        assertEquals(listOf(transposed.id), alternatives.map { it.entry.id })
+        assertEquals(OpeningAlternativeRelation.TRANSPOSITION, alternatives.single().alternativeRelation)
+    }
+
+    @Test fun rejectsAlternativeWithIllegalNextMoveEvenWhenCatalogRelationshipMatches() {
+        val selected = entry("selected", "Any Opening", "Family", listOf("e2e4"))
+        val related = entry("related", "Any Variation", "Family", listOf("e2e4", "e7e5"))
+        val position = fenAfter("e2e4", "e7e5")
+        val engine = OpeningSuggestionEngine(
+            { listOf(selected, related) },
+            { listOf(OpeningIndexMatch(related.id, 2, "e2e5")) }
+        )
+        assertTrue(engine.findCompatibleAlternatives(selected, position, 2, OpeningPlayerColor.WHITE).isEmpty())
     }
 }

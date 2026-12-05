@@ -99,3 +99,11 @@
   archived-game resume.
 - Android physical-device testing remains required; CI build/test results alone
   do not prove browser automation or runtime behavior on a device.
+
+### Color compatibility and alternative selection
+
+- Alternative discovery is not a Caro-Kann-only special case. It evaluates every indexed candidate at the exact current FEN, validates the next move for the selected color, and relates candidates through shared catalog family, shared UCI move prefix, or a same-position transposition.
+- Catalog family/name metadata alone never makes a candidate selectable. The global position index and legal-move resolver must both agree.
+- The Caro-Kann: Alien Gambit entry is retained as a verified catalog example (`B15-1166`), but it does not define the algorithm. Other opening families use the same resolver.
+- The picker revalidates the current FEN and selected entry immediately before committing a selection. If the board changed while a confirmation was open, the stale choice is rejected and the picker is refreshed.
+- YES commits only the revalidated candidate. NO dismisses the alternative confirmation and leaves the original picker and previous selected repertoire unchanged.

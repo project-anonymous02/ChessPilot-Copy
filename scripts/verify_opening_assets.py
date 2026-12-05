@@ -62,6 +62,24 @@ def main() -> None:
         if actual_uci != expected_uci:
             fail(f"opening policy root {root_id} UCI line changed: {actual_uci!r} != {expected_uci!r}")
 
+    # Compatibility example: the catalog must retain this real, legal line.
+    # Runtime alternative discovery is generic (family/prefix/transposition); this
+    # assertion only protects the named example from silently disappearing.
+    compatibility_examples = {
+        "B15-1166": (
+            "Caro-Kann Defense: Alien Gambit",
+            "Caro-Kann Defense",
+            "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7",
+        ),
+    }
+    for entry_id, (expected_name, expected_family, expected_uci) in compatibility_examples.items():
+        entry = entries_by_id.get(entry_id)
+        if entry is None:
+            fail(f"compatibility example is missing from catalog: {entry_id}")
+        actual_uci = " ".join(str(entry.get("uci") or "").split())
+        if entry.get("name") != expected_name or entry.get("family") != expected_family or actual_uci != expected_uci:
+            fail(f"compatibility example {entry_id} changed identity or legal UCI sequence")
+
     # These prefixes prove that the chosen families contain real responses
     # for the controlled side, rather than merely having a matching label.
     required_policy_lines = {
@@ -131,6 +149,13 @@ def main() -> None:
                 })
     if expected_ids - generated_ids:
         fail(f"{len(expected_ids - generated_ids)} catalog lines missing generated paths")
+    alien_index_hit = any(
+        match["entryId"] == "B15-1166" and match["nextMoveUci"] == "g5f7"
+        for matches in expected_position_index.values()
+        for match in matches
+    )
+    if not alien_index_hit:
+        fail("Caro-Kann Alien Gambit legal White continuation is missing from the generated global position index")
     for matches in expected_position_index.values():
         matches.sort(key=lambda match: (str(match["entryId"]), int(match["ply"])))
 
@@ -205,9 +230,9 @@ def main() -> None:
         fail(f"APK is missing {len(missing_packaged)} generated opening paths")
 
     print("OPENING ASSET VERIFICATION PASS")
-    print(f"Source catalog GZIP: valid, {len(entries)} entries, {len(policy_roots)} policy roots and {len(required_policy_lines)} repertoire continuations verified")
+    print(f"Source catalog GZIP: valid, {len(entries)} entries, {len(policy_roots)} policy roots, {len(required_policy_lines)} repertoire continuations, and {len(compatibility_examples)} named compatibility examples verified")
     print(f"Generated GZIP shards: {len(expected)}, {len(generated_ids)} opening paths")
-    print(f"Global position index: {len(index_shards)} shards, {len(expected_position_index)} unique positions")
+    print(f"Global position index: {len(index_shards)} shards, {len(expected_position_index)} unique positions; Alien Gambit White continuation indexed")
     print(f"Actual APK: catalog, {len(packaged_ids)} opening paths, and all position-index shards present")
     print("Verified Android runtime paths: opening_catalog.json, family shards, and position_index/<sha256-prefix>.json")
 

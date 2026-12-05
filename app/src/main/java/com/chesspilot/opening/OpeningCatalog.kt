@@ -301,11 +301,18 @@ data class OpeningCompatibilityResult(
     val compatible: Boolean get() = status == OpeningCompatibilityStatus.COMPATIBLE
 }
 
+enum class OpeningAlternativeRelation {
+    SAME_FAMILY,
+    SHARED_MOVE_PREFIX,
+    TRANSPOSITION
+}
+
 data class OpeningSuggestion(
     val entry: OpeningEntry,
     val matchedPly: Int,
     val nextMoveUci: String,
-    val transposition: Boolean
+    val transposition: Boolean,
+    val alternativeRelation: OpeningAlternativeRelation? = null
 )
 
 /**
@@ -387,36 +394,60 @@ class OpeningSuggestionEngine(
             .filter { policy.allowTranspositions || !it.transposition }
     }
 
-    /** Finds alternatives related by catalog family, without hardcoding any opening name. */
+    /**
+     * Finds alternatives from catalog evidence, not opening-name special cases.
+     * A candidate must have a generated index hit at this exact FEN and a legal
+     * next move for the selected color. Relationships are established by family,
+     * shared UCI prefix, or a genuine same-position transposition.
+     */
     fun findCompatibleAlternatives(
         selected: OpeningEntry,
         fen: String,
         gamePly: Int,
         selectedColor: OpeningPlayerColor
     ): List<OpeningSuggestion> {
-        val allEntries = entriesById.values
         val byId = entriesById
-        val relatedIds = allEntries.asSequence()
-            .filter { it.id != selected.id && it.family.equals(selected.family, ignoreCase = true) }
-            .map { it.id }
-            .toSet()
-        if (relatedIds.isEmpty()) return emptyList()
-        return indexedMatches(fen).asSequence()
-            .filter { it.entryId in relatedIds }
+        val matches = indexedMatches(fen)
+        val selectedAtPosition = matches.firstOrNull { it.entryId == selected.id }
+        return matches.asSequence()
+            .filter { it.entryId != selected.id }
             .mapNotNull { indexed ->
                 val entry = byId[indexed.entryId] ?: return@mapNotNull null
+                val relation = when {
+                    entry.family.equals(selected.family, ignoreCase = true) ->
+                        OpeningAlternativeRelation.SAME_FAMILY
+                    sharesMovePrefix(selected.uciMoves, entry.uciMoves) ->
+                        OpeningAlternativeRelation.SHARED_MOVE_PREFIX
+                    selectedAtPosition != null -> {
+                        val selectedPath = selected.uciMoves.take(selectedAtPosition.ply)
+                        val candidatePath = entry.uciMoves.take(indexed.ply)
+                        if (selectedPath != candidatePath) OpeningAlternativeRelation.TRANSPOSITION else null
+                    }
+                    else -> null
+                } ?: return@mapNotNull null
                 val compatibility = OpeningCompatibilityResolver.resolve(fen, selectedColor, indexed)
                 if (!compatibility.compatible) return@mapNotNull null
                 OpeningSuggestion(
                     entry = entry,
                     matchedPly = indexed.ply,
                     nextMoveUci = compatibility.nextMoveUci ?: return@mapNotNull null,
-                    transposition = indexed.ply != gamePly
+                    transposition = indexed.ply != gamePly,
+                    alternativeRelation = relation
                 )
             }
             .distinctBy { it.entry.id to it.nextMoveUci }
-            .sortedWith(compareByDescending<OpeningSuggestion> { it.matchedPly }.thenBy { it.entry.name }.thenBy { it.entry.eco })
+            .sortedWith(
+                compareBy<OpeningSuggestion> { it.alternativeRelation?.ordinal ?: Int.MAX_VALUE }
+                    .thenByDescending { it.matchedPly }
+                    .thenBy { it.entry.name }
+                    .thenBy { it.entry.eco }
+            )
             .toList()
+    }
+
+    private fun sharesMovePrefix(first: List<String>, second: List<String>): Boolean {
+        val commonLength = minOf(first.size, second.size)
+        return commonLength > 0 && first.take(commonLength) == second.take(commonLength)
     }
 }
 
