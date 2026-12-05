@@ -451,7 +451,12 @@ val openingMovesForPosition = if (shouldEngineMoveNow && openingCatalogReady) {
     adaptiveOpeningEngine.repertoireCandidateMoves(fen, gamePlyForOpening)
 } else emptySet()
 if (openingPickerWaiting) {
-    if (previousObservedFen != fen && shouldEngineMoveNow) {
+    if (previousObservedFen != fen) {
+        openingPickerDialog?.dismiss()
+        if (!shouldEngineMoveNow) {
+            status.text = "Posisi berubah • Opening Picker menunggu giliran warna yang dipilih sebelum memperbarui saran."
+            return
+        }
         val waitingColor = when (selectedSide) {
             AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
             AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
@@ -1234,15 +1239,20 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                     entry, currentFen, fenToPly(currentFen), color
                 )
                 if (alternatives.isNotEmpty()) {
-                    val recommended = alternatives.first()
                     val alternativesText = alternatives.take(8).joinToString("\n") {
-                        "• ${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}"
+                        "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}"
                     }
                     AlertDialog.Builder(this)
                         .setTitle("Opening tidak kompatibel dengan warna saat ini")
-                        .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada giliran warna yang dipilih.\n\nAlternatif valid dari family yang sama:\n$alternativesText\n\nPilih alternatif pertama?")
-                        .setPositiveButton("YES") { _, _ ->
-                            commitSelection(recommended.entry)
+                        .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada giliran warna yang dipilih.\n\nAlternatif valid dari family yang sama:\n$alternativesText\n\nPilih alternatif yang ingin dimainkan.")
+                        .setItems(alternatives.take(8).map { "${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}" }.toTypedArray()) { _, index ->
+                            val chosen = alternatives.getOrNull(index) ?: return@setItems
+                            AlertDialog.Builder(this)
+                                .setTitle("Konfirmasi Opening")
+                                .setMessage("Pilih ${chosen.entry.name} dan kunci repertoire ini?")
+                                .setPositiveButton("YES") { _, _ -> commitSelection(chosen.entry) }
+                                .setNegativeButton("NO", null)
+                                .show()
                         }
                         .setNegativeButton("NO", null)
                         .show()
