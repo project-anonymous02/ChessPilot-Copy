@@ -528,7 +528,8 @@ if (moveBeforeFen != null && moveBeforeUci != null) {
             afterPerspective = result.analysis.scorePerspective,
             afterFen = fen,
             bookMove = bookMove,
-            brilliantValidated = MaterialSacrificeValidator.isValidated(moveBeforeFen, moveBeforeUci, beforeAnalysis, result.analysis)
+            brilliantValidated = !(humanModeEnabled && humanEloProfile == HumanEloProfile.ELO_100) &&
+                MaterialSacrificeValidator.isValidated(moveBeforeFen, moveBeforeUci, beforeAnalysis, result.analysis)
         ))).results.firstOrNull()
     }
     gameRecorder.updateLastMoveAnalysisForMove(

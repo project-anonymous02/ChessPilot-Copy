@@ -23,6 +23,7 @@ import com.chesspilot.engine.StockfishEngine
 import com.chesspilot.recording.GameRecordingStore
 import com.chesspilot.recording.RecordedGame
 import com.chesspilot.recording.RecordedMove
+import com.chesspilot.automation.human.HumanEloProfile
 import com.chesspilot.recording.RecordedAnalysisMetadata
 import com.chesspilot.engine.EngineScore
 import com.chesspilot.engine.EngineAnalysis
@@ -576,7 +577,8 @@ class ReviewGameActivity : ComponentActivity() {
                                     afterPerspective = currentAnalysis.scorePerspective,
                                     afterFen = afterFen,
                                     bookMove = bookMove,
-                                    brilliantValidated = MaterialSacrificeValidator.isValidated(beforeFen, move.uci, beforeAnalysis, currentAnalysis)
+                                    brilliantValidated = !isElo100Game(game) &&
+                                        MaterialSacrificeValidator.isValidated(beforeFen, move.uci, beforeAnalysis, currentAnalysis)
                                 ))).results.firstOrNull()
                                 if (review != null) {
                                     val metadata = RecordedAnalysisMetadata(
@@ -768,6 +770,11 @@ class ReviewGameActivity : ComponentActivity() {
                 showGameList()
             }
             .show()
+    }
+
+    private fun isElo100Game(game: RecordedGame): Boolean {
+        val profile = game.humanModeElo ?: game.moves.firstNotNullOfOrNull { it.analysis?.humanMode }
+        return profile == HumanEloProfile.ELO_100.label || profile == HumanEloProfile.ELO_100.name
     }
 
     private fun positionAt(game: RecordedGame, index: Int): String =
