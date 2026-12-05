@@ -1,9 +1,14 @@
 package com.chesspilot.intelligence
 
 import com.chesspilot.automation.human.HumanEloProfile
+import com.chesspilot.automation.human.HumanModeSessionTracker
+import com.chesspilot.automation.human.HumanModeSessionSnapshot
 import com.chesspilot.engine.EngineAnalysis
 import com.chesspilot.engine.EngineScore
 import com.chesspilot.recording.GameTerminationDetector
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.move.Move
 
 data class AutoMove3State(
     val phase: GamePhaseSnapshot?,
@@ -32,6 +37,7 @@ class AutoMove3Coordinator(
     private val complexityAnalyzer = PositionComplexityAnalyzer()
     private val mateIntelligence = MateIntelligence()
     private val moveQualityAnalyzer = MoveQualityAnalyzer()
+    private val humanQualityTracker = HumanModeSessionTracker(gameId, profile)
     private val eventManager = ThinkingEventManager()
     private val searchResults = SearchResultManager()
     private var previousEvaluationCp: Int? = null
@@ -166,22 +172,42 @@ class AutoMove3Coordinator(
         playedMoveUci: String,
         afterAnalysis: EngineAnalysis,
         tacticalBrillianceValidated: Boolean = false,
-        moveIndex: Int = 0
+        moveIndex: Int = 0,
+        trackInHumanSession: Boolean = true
     ): MoveQualityAssessment {
         val before = searchResults.latestFor(beforeFen)
         val afterScore = afterAnalysis.scoreDetail ?: afterAnalysis.score?.let(::parseLegacyScore)
         // Conservative automatic proof: a non-top MultiPV move was close to
         // the engine's top choice in a complex position and the resulting
         // opponent-to-move analysis validates a forced mate for the mover.
-        val validatedBrilliance = tacticalBrillianceValidated ||
-            MaterialSacrificeValidator.isValidated(beforeFen, playedMoveUci, before, afterAnalysis)
+        val validatedBrilliance = profile != HumanEloProfile.ELO_100 && (
+            tacticalBrillianceValidated ||
+                MaterialSacrificeValidator.isValidated(beforeFen, playedMoveUci, before, afterAnalysis)
+            )
+        val beforeScore = before?.scoreDetail ?: before?.score?.let(::parseLegacyScore)
+        val beforeBoard = runCatching { Board().apply { loadFromFen(beforeFen) } }.getOrNull()
+        val mover = beforeBoard?.sideToMove
+        val afterFen = beforeBoard?.let { board ->
+            runCatching {
+                check(board.doMove(Move(playedMoveUci, board.sideToMove), true))
+                board.getFen()
+            }.getOrNull()
+        }
         val assessment = moveQualityAnalyzer.classify(
             playedMoveUci = playedMoveUci,
             bestMoveUci = before?.bestMoveUci,
-            beforeScore = before?.scoreDetail ?: before?.score?.let(::parseLegacyScore),
+            beforeScore = beforeScore,
             afterScore = afterScore,
-            tacticalBrillianceValidated = validatedBrilliance
+            tacticalBrillianceValidated = validatedBrilliance,
+            beforePerspective = before?.scorePerspective ?: com.chesspilot.engine.ScorePerspective.SIDE_TO_MOVE,
+            afterPerspective = afterAnalysis.scorePerspective,
+            beforeFen = beforeFen,
+            afterFen = afterFen,
+            mover = mover
         )
+        if (trackInHumanSession) {
+            humanQualityTracker.recordConfirmedMove("${beforeFen.trim()}|${playedMoveUci.lowercase()}", assessment.quality)
+        }
         val phase = lastAnalyzedPhase
         val complexity = lastAnalyzedComplexity
         val mate = before?.let { mateIntelligence.assess(beforeFen, it.scoreDetail ?: it.score?.let(::parseLegacyScore), it.principalVariationUci, it.searchComplete) }
@@ -245,6 +271,7 @@ class AutoMove3Coordinator(
         }
 
     @Synchronized fun currentState(): AutoMove3State = latestState
+    @Synchronized fun humanQualitySnapshot(): HumanModeSessionSnapshot = humanQualityTracker.snapshot()
     @Synchronized fun latestValidAnalysis(fen: String): EngineAnalysis? = searchResults.latestFor(fen)
     @Synchronized fun events(): List<ThinkingEvent> = eventManager.eventsForGame(gameId)
     @Synchronized fun phaseHistory(): List<GamePhaseSnapshot> = phaseTransitions.toList()

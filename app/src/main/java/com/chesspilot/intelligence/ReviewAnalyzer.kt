@@ -117,27 +117,32 @@ class MoveClassifier {
         val beforeExpected = expectedForMover(beforeMover)
         val afterExpected = expectedForMover(afterMover)
         val missedWin = beforeExpected != null && afterExpected != null && beforeExpected >= 0.88 && afterExpected < 0.72
-        val cpLoss = when {
-            input.beforeScore is EngineScore.Centipawn && input.afterScore is EngineScore.Centipawn -> {
-                val beforeCp = moverCentipawns(input.beforeScore, input.beforePerspective, input.beforeFen, input.mover)
-                val afterCp = moverCentipawns(input.afterScore, input.afterPerspective, input.afterFen, input.mover)
-                (beforeCp - afterCp).coerceAtLeast(0)
-            }
-            else -> null
-        }
+        val sharedAssessment = MoveQualityAnalyzer().classify(
+            playedMoveUci = input.playedMoveUci,
+            bestMoveUci = input.bestMoveUci,
+            beforeScore = input.beforeScore,
+            afterScore = input.afterScore,
+            tacticalBrillianceValidated = input.brilliantValidated,
+            beforePerspective = input.beforePerspective,
+            afterPerspective = input.afterPerspective,
+            beforeFen = input.beforeFen,
+            afterFen = input.afterFen,
+            mover = input.mover
+        )
+        val cpLoss = sharedAssessment.centipawnLoss
         val label = when {
             input.playedMoveUci.isBlank() || accuracy == null -> ReviewMoveLabel.UNCLASSIFIED
             input.bookMove -> ReviewMoveLabel.BOOK
-            missedMate -> ReviewMoveLabel.BLUNDER
-            missedWin && cpLoss == null -> ReviewMoveLabel.MISTAKE
-            input.brilliantValidated -> ReviewMoveLabel.BRILLIANT
-            input.playedMoveUci.equals(input.bestMoveUci, true) -> ReviewMoveLabel.BEST_MOVE
-            cpLoss == null -> ReviewMoveLabel.UNCLASSIFIED
-            cpLoss <= 10 -> ReviewMoveLabel.EXCELLENT
-            cpLoss <= 30 -> ReviewMoveLabel.GOOD
-            cpLoss <= 80 -> ReviewMoveLabel.INACCURACY
-            cpLoss <= 150 -> ReviewMoveLabel.MISTAKE
-            else -> ReviewMoveLabel.BLUNDER
+            else -> when (sharedAssessment.quality) {
+                MoveQuality.BRILLIANT -> ReviewMoveLabel.BRILLIANT
+                MoveQuality.BEST -> ReviewMoveLabel.BEST_MOVE
+                MoveQuality.EXCELLENT -> ReviewMoveLabel.EXCELLENT
+                MoveQuality.GOOD -> ReviewMoveLabel.GOOD
+                MoveQuality.INACCURACY -> ReviewMoveLabel.INACCURACY
+                MoveQuality.MISTAKE -> ReviewMoveLabel.MISTAKE
+                MoveQuality.BLUNDER -> ReviewMoveLabel.BLUNDER
+                MoveQuality.UNCLASSIFIED -> ReviewMoveLabel.UNCLASSIFIED
+            }
         }
         val evidence = buildString {
             append("Expected-score retention: ${accuracy?.let { "%.1f".format(java.util.Locale.US, it) } ?: "unavailable"}%")
@@ -160,22 +165,8 @@ class MoveClassifier {
         return ReviewSummary(sideSummary(Side.WHITE), sideSummary(Side.BLACK), results.sortedBy { it.ply })
     }
 
-    private fun scoreForMover(score: EngineScore?, perspective: ScorePerspective, fen: String, mover: Side): EngineScore? {
-        score ?: return null
-        val sideToMove = fen.trim().split(Regex("\\s+")).getOrNull(1)?.let { if (it == "w") Side.WHITE else Side.BLACK } ?: return null
-        val sign = when (perspective) {
-            ScorePerspective.SIDE_TO_MOVE -> if (sideToMove == mover) 1 else -1
-            ScorePerspective.WHITE -> if (mover == Side.WHITE) 1 else -1
-            ScorePerspective.BLACK -> if (mover == Side.BLACK) 1 else -1
-        }
-        return when (score) {
-            is EngineScore.Centipawn -> EngineScore.Centipawn(score.value * sign)
-            is EngineScore.Mate -> EngineScore.Mate(score.distance * sign)
-        }
-    }
-
-    private fun moverCentipawns(score: EngineScore.Centipawn, perspective: ScorePerspective, fen: String, mover: Side): Int =
-        (scoreForMover(score, perspective, fen, mover) as EngineScore.Centipawn).value
+    private fun scoreForMover(score: EngineScore?, perspective: ScorePerspective, fen: String, mover: Side): EngineScore? =
+        MoveScoreNormalizer.toMoverPerspective(score, perspective, fen, mover)
 
     private fun expectedForMover(score: EngineScore?): Double? = when (score) {
         is EngineScore.Centipawn -> 1.0 / (1.0 + exp((-score.value / 400.0).coerceIn(-20.0, 20.0)))

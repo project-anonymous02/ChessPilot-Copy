@@ -77,3 +77,19 @@ class OpeningCatalogTest {
         assertNull(progress.actualMatch)
     }
 }
+
+class StrictOpeningMoveResolverTest {
+    private val startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+    @Test fun acceptsLegalExpectedBookMoveEvenWhenNotInMultiPv() {
+        assertEquals("e2e4", StrictOpeningMoveResolver.resolve(startFen, "e2e4", emptyList()))
+    }
+
+    @Test fun rejectsIllegalExpectedMoveAndUsesOnlyLegalRepertoireFallback() {
+        assertEquals("d2d4", StrictOpeningMoveResolver.resolve(startFen, "e2e5", listOf("d2d4", "e2e5")))
+    }
+
+    @Test fun refusesToInventAnUnrestrictedEngineMove() {
+        assertNull(StrictOpeningMoveResolver.resolve(startFen, "e2e5", listOf("e2e5")))
+    }
+}

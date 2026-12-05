@@ -52,3 +52,40 @@
 - Output: `app/build/generated/assets/opening_variation/`, packaged into the APK as `opening_variation/`.
 - Each compressed shard contains all validated UCI-to-position paths for one opening family. A manifest records shard and validation counts.
 - A normal APK build regenerates the assets whenever the source catalog changes. The app reads the generated files directly; it does not need to decompile its own APK (which would add an unnecessary, circular build step).
+
+## Shared move-quality and strict-book safeguards
+
+- `MoveScoreNormalizer` is the shared score-perspective conversion used by live
+  move classification and Review Game. Both before/after evaluations are
+  converted to the mover's perspective before centipawn loss is calculated.
+- Mate scores remain typed. They are never mixed into centipawn loss, and a
+  player who was already facing a forced mate is not automatically assigned a
+  new blunder merely because the mate remains present.
+- `MoveQualityAnalyzer` is now the shared primary quality classifier for live
+  Auto Move and Review Game. Book remains a separate Review label, and missed
+  win/mate flags remain independent metadata.
+- Human Mode has an in-memory per-game tracker with idempotent confirmed-move
+  recording and profile target ranges. Candidate targets adjust selection
+  weights only when an eligible candidate exists; they do not override legal
+  move validation or tactical constraints.
+- When a manually selected repertoire is still in SELECTED, ACTIVE, or
+  TRANSPOSITION state, Auto Move resolves a legal book move from the current
+  FEN. If the expected book move is absent from MultiPV, a legal catalog move
+  may be played directly. If no legal repertoire move can be resolved, move
+  submission is paused instead of falling back to unrestricted Stockfish
+  bestmove.
+
+## Not implemented by this change
+
+- A generated global position index and multi-opening suggestion list for
+  every opening family are not present. Current matching still uses the
+  existing catalog and prepared family-shard cache.
+- Live automatic opening suggestions with an ON/OFF waiting state, a
+  color-compatibility resolver, and a YES/NO alternative-opening dialog are
+  not present.
+- Per-move opening identity/deviation metadata and complete opening-selection
+  UI states are not yet persisted to Review Game.
+- Human Mode target counts are not persisted/restored across process death or
+  archived-game resume.
+- Android physical-device testing remains required; CI build/test results alone
+  do not prove browser automation or runtime behavior on a device.

@@ -1,25 +1,65 @@
-# Human Mode Elo presets
+# Human Mode Elo profiles and per-game quality targets
 
-These presets are training-strength simulations, not certified tournament Elo
-calibration. Actual playing strength depends on Stockfish 19 Lite, device speed,
-search budget, game position, and how many MultiPV candidates finish in time.
+These profiles are behavioral training simulations, not certified tournament Elo
+ratings. Actual strength depends on Stockfish 19 Lite, search budget, device
+performance, position complexity, and the candidates returned by MultiPV.
 
-| Preset | MultiPV | Candidate loss window | Selection behavior |
+## Search profiles
+
+| Profile | MultiPV | Maximum candidate loss (base) | Intended behavior |
 |---|---:|---:|---|
-| 100 | 16 | 900 cp | Weighted across ranks 1–16; rank 1 has only 3% weight. Frequent inaccuracies and large mistakes are possible. |
-| 1000 | 8 | 250 cp | Strong preference for rank 1 (75%), with occasional lower-ranked choices. |
-| 2000 | 2 | 25 cp | 90% rank 1 and 10% rank 2, only when within 25 cp. No intentional large blunders. |
-| 3000 | 1 | 0 cp | Uses the top engine line only. |
-| Stockfish | 1 | N/A | Bypasses human selection and uses native Stockfish `bestmove`. |
+| Elo 100 | 16 | 1,200 cp | Broad candidate pool and substantial inconsistency. Brilliant is disabled. |
+| Elo 1000 | 12 | 220 cp | Mostly strong moves, with occasional weaker candidates. |
+| Elo 2000 | 10 | 120 cp | Strong candidate preference and rare serious errors. |
+| Elo 3000 | 10 | 70 cp | Near-engine candidate selection; no claim of certified 3000 Elo. |
+| Stockfish | 1 | N/A | Bypasses HumanMoveSelector and preserves native bestmove behavior. |
 
 The selector validates candidates against legal moves in the current FEN. It
-uses MultiPV rank as the primary ordering and the score-loss window as a safety
-filter. The random choice is not seeded from the FEN, so replaying the same
-position does not force the same human-style mistake every time.
+normalizes candidate scores to the side to move, applies a position-dependent
+loss window, and then uses profile rank weights. The per-game target tracker
+adjusts weights when a predicted category is below or above its configured
+range. Targets are statistical guidance, not hard quotas: unavailable or
+unsafe categories are never fabricated to satisfy a count.
 
-Elo 100 and 1000 can only choose inferior moves that Stockfish actually returned
-within the selected search time. If the search returns fewer candidates, the
-selector does not fabricate or invent moves. Elo 2000 and 3000 avoid deliberate
-blunders, but finite search and Stockfish's evaluation still mean that neither
-is a mathematical guarantee of perfect chess. Stockfish mode remains separate
-and uses the engine's native best move.
+## Per-game quality target ranges
+
+These are the current tracker ranges. They describe the intended counts for
+moves made by the controlled side, not guaranteed outcomes in every game.
+
+| Quality | Elo 100 | Elo 1000 | Elo 2000 | Elo 3000 |
+|---|---:|---:|---:|---:|
+| Brilliant | Disabled | 0–1 | 2–3 | 0–3 |
+| Best | 1–2 | 2–3 | 5–20 | 20–100 |
+| Excellent | 2–3 | 2–4 | 3–5 | 5–30 |
+| Good | 2–3 | 2–5 | 5–8 | 5–30 |
+| Inaccuracy | 1–3 | 2–5 | 1–3 | 0–3 |
+| Mistake | 1–3 | 2–5 | 2–4 | 0–2 |
+| Blunder | 0–3 | 2–3 | 0–1 | 0–1 |
+
+Candidate quality is estimated from the candidate's score loss relative to the
+best candidate. After a move is confirmed, the tracker records its evaluated
+quality once using a position-and-UCI key. Opponent moves are excluded when a
+specific side is selected. An unclassified move is not counted.
+
+Brilliant is never synthesized from a rank, score gap, or material sacrifice
+alone. The existing tactical/material validator must confirm it. Elo 100
+explicitly suppresses Brilliant classification. Other profiles can only
+receive Brilliant when the validator succeeds.
+
+## Score classification and limitations
+
+Live Auto Move and Review Game share `MoveScoreNormalizer` and
+`MoveQualityAnalyzer` for mover-perspective score normalization and centipawn
+loss thresholds. White, Black, and side-to-move score conventions are handled
+explicitly. Mate scores remain typed; they are not converted into fake
+centipawns. A lost forced mate can be classified as a blunder when the mover
+was not already in a forced-mate-lost state; ambiguous mate transitions remain
+unclassified.
+
+The current session tracker is in-memory and resets when a new coordinator/game
+session is created. It does not yet restore quality counts after process death
+or resume an archived live game. The ranges are not statistical calibration
+claims, and the candidate estimates are not a substitute for post-move review.
+
+Stockfish mode remains separate: it does not use target weighting, randomized
+candidate substitution, or Human Mode quality quotas.

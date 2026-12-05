@@ -1,6 +1,8 @@
 package com.chesspilot.intelligence
 
 import com.chesspilot.engine.EngineScore
+import com.chesspilot.engine.ScorePerspective
+import com.github.bhlangonijr.chesslib.Side
 
 enum class MoveQuality { BEST, EXCELLENT, GOOD, INACCURACY, MISTAKE, BLUNDER, BRILLIANT, UNCLASSIFIED }
 
@@ -27,14 +29,19 @@ data class MoveQualityAssessment(
     val confidence: Double
 )
 
-/** Scores are compared from the mover's perspective; mate scores stay typed and are not fabricated as cp. */
+/** Live move classifier. Both evaluations are normalized to the mover before loss is calculated. */
 class MoveQualityAnalyzer(private val thresholds: MoveQualityThresholds = MoveQualityThresholds()) {
     fun classify(
         playedMoveUci: String,
         bestMoveUci: String?,
         beforeScore: EngineScore?,
         afterScore: EngineScore?,
-        tacticalBrillianceValidated: Boolean = false
+        tacticalBrillianceValidated: Boolean = false,
+        beforePerspective: ScorePerspective = ScorePerspective.SIDE_TO_MOVE,
+        afterPerspective: ScorePerspective = ScorePerspective.SIDE_TO_MOVE,
+        beforeFen: String? = null,
+        afterFen: String? = null,
+        mover: Side? = beforeFen?.let(MoveScoreNormalizer::sideToMove)
     ): MoveQualityAssessment {
         if (playedMoveUci.isBlank() || beforeScore == null || afterScore == null) {
             return MoveQualityAssessment(MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
@@ -50,14 +57,31 @@ class MoveQualityAnalyzer(private val thresholds: MoveQualityThresholds = MoveQu
             return MoveQualityAssessment(MoveQuality.BEST, 0, playedMoveUci, bestMoveUci,
                 "Langkah sama dengan kandidat terbaik", 0.95)
         }
-        val loss = when {
-            beforeScore is EngineScore.Centipawn && afterScore is EngineScore.Centipawn ->
-                (beforeScore.value + afterScore.value).coerceAtLeast(0)
-            else -> return MoveQualityAssessment(
-                MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
-                "Skor mate memerlukan pembanding jarak mate khusus; tidak dikonversi ke centipawn", 0.0
-            )
+        val actualMover = mover ?: return MoveQualityAssessment(
+            MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
+            "Warna pemain tidak dapat ditentukan dari FEN", 0.0
+        )
+        val beforePosition = beforeFen ?: return MoveQualityAssessment(
+            MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
+            "FEN sebelum langkah diperlukan untuk normalisasi skor", 0.0
+        )
+        val afterPosition = afterFen ?: return MoveQualityAssessment(
+            MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
+            "FEN setelah langkah diperlukan untuk normalisasi skor", 0.0
+        )
+        val beforeMover = MoveScoreNormalizer.toMoverPerspective(beforeScore, beforePerspective, beforePosition, actualMover)
+        val afterMover = MoveScoreNormalizer.toMoverPerspective(afterScore, afterPerspective, afterPosition, actualMover)
+        if (beforeMover == null || afterMover == null) {
+            return MoveQualityAssessment(MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
+                "Perspektif evaluasi tidak dapat dinormalisasi", 0.0)
         }
+        MoveScoreNormalizer.mateLossQuality(beforeMover, afterMover)?.let { mateQuality ->
+            return MoveQualityAssessment(mateQuality, null, playedMoveUci, bestMoveUci,
+                "Evaluasi mate menunjukkan pemain kehilangan mate paksa atau menerima mate", 0.9)
+        }
+        val loss = MoveScoreNormalizer.centipawnLoss(beforeMover, afterMover)
+            ?: return MoveQualityAssessment(MoveQuality.UNCLASSIFIED, null, playedMoveUci, bestMoveUci,
+                "Skor mate tidak dikonversi menjadi centipawn; bukti tidak cukup untuk klasifikasi", 0.0)
         val quality = when {
             loss <= thresholds.excellentLossCp -> MoveQuality.EXCELLENT
             loss <= thresholds.goodLossCp -> MoveQuality.GOOD
@@ -66,6 +90,6 @@ class MoveQualityAnalyzer(private val thresholds: MoveQualityThresholds = MoveQu
             else -> MoveQuality.BLUNDER
         }
         return MoveQualityAssessment(quality, loss, playedMoveUci, bestMoveUci,
-            "Estimasi kehilangan evaluasi: ${loss}cp; ambang bersifat konfigurasi awal", 0.65)
+            "Kehilangan evaluasi dari perspektif pemain: ${loss}cp", 0.85)
     }
 }

@@ -26,7 +26,8 @@ object HumanMoveSelector {
         fen: String,
         candidates: List<EngineCandidate>,
         profile: HumanEloProfile,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        session: HumanModeSessionSnapshot? = null
     ): String? {
         if (candidates.isEmpty()) return null
         if (profile == HumanEloProfile.STOCKFISH) {
@@ -52,11 +53,21 @@ object HumanMoveSelector {
         if (eligible.isEmpty()) return valid.first().moveUci
         if (profile == HumanEloProfile.ELO_3000 && eligible.size == 1) return eligible.first().first.moveUci
 
-        val weights = eligible.map { (candidate, _) ->
+        val weights = eligible.map { (candidate, score) ->
             val base = profile.rankWeights.getOrElse(candidate.multipv - 1) { 0 }.coerceAtLeast(0)
-            if (candidate.multipv <= 1) base else {
-                val complexityBoost = 1.0 + profile.complexitySensitivity * (difficulty.complexity - 0.5) * 1.8
-                (base * complexityBoost.coerceAtLeast(0.2)).toInt().coerceAtLeast(if (base > 0) 1 else 0)
+            val complexityAdjusted = if (candidate.multipv <= 1) base else {
+                (base * (1.0 + profile.complexitySensitivity * (difficulty.complexity - 0.5) * 1.8)
+                    .coerceAtLeast(0.2)).toInt().coerceAtLeast(if (base > 0) 1 else 0)
+            }
+            val loss = (bestScore - score).coerceAtLeast(0)
+            val predictedQuality = qualityForLoss(loss)
+            val target = session?.takeIf { it.profile == profile }?.targets?.get(predictedQuality)
+            val observed = session?.takeIf { it.profile == profile }?.count(predictedQuality) ?: 0
+            when {
+                target == null -> complexityAdjusted
+                observed < target.first -> maxOf(complexityAdjusted, 1) * 2
+                observed > target.last -> (complexityAdjusted * 0.2).toInt()
+                else -> complexityAdjusted
             }
         }
         val total = weights.sum()
@@ -74,6 +85,15 @@ object HumanMoveSelector {
         val branching = ((legalMoveCount - 8).coerceAtLeast(0) / 32.0).coerceIn(0.0, 1.0)
         val volatility = (spread / 700.0).coerceIn(0.0, 1.0)
         return PositionDifficulty(legalMoveCount, spread, (branching * 0.55 + volatility * 0.45).coerceIn(0.0, 1.0))
+    }
+
+    private fun qualityForLoss(lossCp: Int): com.chesspilot.intelligence.MoveQuality = when {
+        lossCp == 0 -> com.chesspilot.intelligence.MoveQuality.BEST
+        lossCp <= 10 -> com.chesspilot.intelligence.MoveQuality.EXCELLENT
+        lossCp <= 30 -> com.chesspilot.intelligence.MoveQuality.GOOD
+        lossCp <= 80 -> com.chesspilot.intelligence.MoveQuality.INACCURACY
+        lossCp <= 150 -> com.chesspilot.intelligence.MoveQuality.MISTAKE
+        else -> com.chesspilot.intelligence.MoveQuality.BLUNDER
     }
 
     private fun scoreFromSideToMove(candidate: EngineCandidate, sideToMove: Side): Int {

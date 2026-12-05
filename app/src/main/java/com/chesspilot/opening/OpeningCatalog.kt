@@ -321,17 +321,29 @@ class AdaptiveOpeningEngine(
 
     fun recommendedMove(fen: String, gamePly: Int): String? {
         val progress = evaluatePosition(fen, gamePly)
-        if (progress.state !in setOf(OpeningState.ACTIVE, OpeningState.TRANSPOSITION)) return null
+        if (progress.state !in setOf(OpeningState.SELECTED, OpeningState.ACTIVE, OpeningState.TRANSPOSITION)) return null
         return progress.actualMatch?.nextMoveUci
     }
 
     fun repertoireCandidateMoves(fen: String, gamePly: Int): Set<String> {
         val progress = evaluatePosition(fen, gamePly)
-        if (progress.state !in setOf(OpeningState.ACTIVE, OpeningState.TRANSPOSITION)) return emptySet()
+        if (progress.state !in setOf(OpeningState.SELECTED, OpeningState.ACTIVE, OpeningState.TRANSPOSITION)) return emptySet()
         return matcher.repertoireMoves(fen, progress.selected, cachedOnly = true)
     }
 
     fun identifyActualOpening(fen: String, gamePly: Int): OpeningMatch? =
         // Actual-opening metadata must never cause all 3,865 paths to be built on a live move.
         matcher.matchPosition(fen, gamePly, cachedOnly = true)
+}
+
+
+/** Resolves a strict book move only when the move is legal in the exact current FEN. */
+object StrictOpeningMoveResolver {
+    fun resolve(fen: String, expectedMoveUci: String?, allowedMoves: Collection<String> = emptyList()): String? {
+        val board = runCatching { Board().apply { loadFromFen(fen) } }.getOrNull() ?: return null
+        val legal = runCatching { board.legalMoves().map { it.toString().lowercase() }.toSet() }.getOrNull() ?: return null
+        val expected = expectedMoveUci?.lowercase()
+        if (expected != null && expected in legal) return expected
+        return allowedMoves.asSequence().map(String::lowercase).firstOrNull { it in legal }
+    }
 }
