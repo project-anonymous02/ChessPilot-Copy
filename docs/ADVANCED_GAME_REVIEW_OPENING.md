@@ -8,10 +8,13 @@
 - The selected repertoire constrains only positions that still match a catalog path. A deviation returns an empty repertoire candidate set so normal engine selection resumes.
 - Manual cancellation is sticky until the user selects a repertoire again. `No Opening` clears the selection; `Cancelled` preserves it as separate metadata.
 - Opening strength/weakness/plan descriptions are ChessPilot-authored family-level metadata. Unmapped rare lines receive deliberately neutral descriptions rather than invented strategic claims.
-- Gradle task `generateOpeningVariations` replays and validates every catalog UCI line before APK packaging. It writes compressed family shards under the generated asset directory `opening_variation/`; the APK contains these precomputed position paths.
-- Runtime selection reads only the relevant family shard(s) from `opening_variation/` on a background worker. No move replay, decompilation, or full-catalog variation generation occurs on the device.
-- Live-position matching reads the in-memory cache only. Actual-opening identification also avoids loading unrelated family shards; without a selected/prepared repertoire, it does not scan the entire variation directory.
-- The source catalog remains the searchable metadata index. `opening_variation/` is the generated position-match index, keyed by a stable SHA-256 family shard name.
+- Gradle task `generateOpeningVariations` replays and validates every catalog UCI line before APK packaging. It writes compressed family shards and a global position index under `opening_variation/`; the APK contains both precomputed representations.
+- Runtime strict-repertoire selection reads only the relevant family shard(s) on a background worker. Live discovery reads one SHA-256-prefix position-index shard and does not need to preload every family.
+- The global index maps the exact four-field position key to all catalog entry IDs, variation plies, and next UCI moves. Position keys retain piece placement, side to move, castling rights, and en-passant state.
+- Multi-match discovery validates each proposed next move against the current legal move set, filters by the selected player's color/turn, deduplicates by opening ID and move, and sorts deterministically.
+- Actual-opening identification uses the global position index, so it can identify matches even when the corresponding family shard has not been loaded.
+- Color compatibility is derived from the actual FEN turn and a legal indexed continuation, not the display name or `OpeningEntry.side`. Related alternatives are discovered by shared catalog family; the Caro-Kann/Alien Gambit relationship is one catalog example, not a hardcoded special case.
+- The Opening Picker has a persisted ON/OFF setting. When ON and an opening position is reached after the first move, Auto Move pauses on compatible suggestions until the user selects an opening or turns the picker OFF. The board monitor continues, and a changed FEN causes suggestions to be revalidated before the wait can continue.
 
 ## Human Mode
 
@@ -50,7 +53,8 @@
 - Input: `app/src/main/assets/openings/opening_catalog.json.gz`.
 - Generator: `buildSrc/src/main/groovy/OpeningVariationGenerator.groovy`, invoked by the Gradle `generateOpeningVariations` task and wired into `preBuild`.
 - Output: `app/build/generated/assets/opening_variation/`, packaged into the APK as `opening_variation/`.
-- Each compressed shard contains all validated UCI-to-position paths for one opening family. A manifest records shard and validation counts.
+- Each compressed family shard contains validated UCI-to-position paths for one opening family. `position_index/` contains 256-prefix-hash-sharded exact-position maps with every matching catalog line and next move. A manifest records family/index shard and validation counts.
+- `scripts/verify_opening_assets.py` independently compares the generated global index against every generated family path and then verifies all runtime index shards inside the assembled APK.
 - A normal APK build regenerates the assets whenever the source catalog changes. The app reads the generated files directly; it does not need to decompile its own APK (which would add an unnecessary, circular build step).
 
 ## Shared move-quality and strict-book safeguards
@@ -77,14 +81,13 @@
 
 ## Not implemented by this change
 
-- A generated global position index and multi-opening suggestion list for
-  every opening family are not present. Current matching still uses the
-  existing catalog and prepared family-shard cache.
-- Live automatic opening suggestions with an ON/OFF waiting state, a
-  color-compatibility resolver, and a YES/NO alternative-opening dialog are
-  not present.
+- Opening-session state is currently coordinated by the activity and the existing opening state manager; a dedicated generation-safe `OpeningSessionController` with durable session restoration remains future work.
 - Per-move opening identity/deviation metadata and complete opening-selection
   UI states are not yet persisted to Review Game.
+- The ON/OFF picker flow has not yet had physical-device/browser-monitor race testing; CI and source-level tests do not prove all live-board timing behavior.
+- Per-move opening identity/deviation metadata and complete opening-selection
+  UI states are not yet persisted to Review Game.
+- The ON/OFF picker flow has not yet had physical-device/browser-monitor race testing; CI and source-level tests do not prove all live-board timing behavior.
 - Human Mode target counts are not persisted/restored across process death or
   archived-game resume.
 - Android physical-device testing remains required; CI build/test results alone

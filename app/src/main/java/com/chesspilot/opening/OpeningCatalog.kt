@@ -93,6 +93,7 @@ class OpeningRepository(context: Context) {
 
     private val pathCache = java.util.concurrent.ConcurrentHashMap<String, List<OpeningPosition>>()
     private val loadedFamilyShards = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val positionIndexCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<OpeningIndexMatch>>>()
 
     /** Loads precomputed paths from build-generated assets; no move replay occurs on the device. */
     fun positionsFor(entry: OpeningEntry): List<OpeningPosition>? {
@@ -103,6 +104,38 @@ class OpeningRepository(context: Context) {
     /** Lookup that never performs I/O or constructs paths; safe for frequent live-position updates. */
     fun cachedPositionsFor(entry: OpeningEntry): List<OpeningPosition>? =
         pathCache[entry.id]?.takeIf { it.isNotEmpty() }
+
+    /** Reads one generated position-index shard; unrelated opening families remain unloaded. */
+    fun indexedMatches(fen: String): List<OpeningIndexMatch> {
+        val key = OpeningMatcher.positionKey(fen) ?: return emptyList()
+        val shard = sha256(key).take(2)
+        val index = positionIndexCache[shard] ?: synchronized(positionIndexCache) {
+            positionIndexCache[shard] ?: run {
+                val assetPath = "$VARIATION_DIRECTORY/$POSITION_INDEX_DIRECTORY/$shard.json"
+                val root = appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { reader ->
+                    JSONObject(reader.readText())
+                }
+                buildMap {
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val positionKey = keys.next()
+                        val array = root.getJSONArray(positionKey)
+                        put(positionKey, buildList(array.length()) {
+                            for (index in 0 until array.length()) {
+                                val item = array.getJSONObject(index)
+                                add(OpeningIndexMatch(
+                                    entryId = item.getString("entryId"),
+                                    ply = item.getInt("ply"),
+                                    nextMoveUci = item.optString("nextMoveUci")
+                                ))
+                            }
+                        })
+                    }
+                }.also { positionIndexCache[shard] = it }
+            }
+        }
+        return index[key].orEmpty()
+    }
 
     private fun loadFamilyShard(family: String) {
         val shard = sha256(family).take(24)
@@ -170,6 +203,7 @@ class OpeningRepository(context: Context) {
     companion object {
         const val ASSET_PATH = "openings/opening_catalog.json"
         const val VARIATION_DIRECTORY = "opening_variation"
+        const val POSITION_INDEX_DIRECTORY = "position_index"
     }
 }
 
@@ -179,6 +213,118 @@ data class OpeningMatch(
     val nextMoveUci: String?,
     val transposition: Boolean
 )
+
+/** One entry in the build-generated global index for an exact normalized position. */
+data class OpeningIndexMatch(
+    val entryId: String,
+    val ply: Int,
+    val nextMoveUci: String
+)
+
+enum class OpeningPlayerColor { WHITE, BLACK }
+
+enum class OpeningCompatibilityStatus { COMPATIBLE, WRONG_TURN, POSITION_MISMATCH, NO_CONTINUATION, ILLEGAL_MOVE }
+
+data class OpeningCompatibilityResult(
+    val status: OpeningCompatibilityStatus,
+    val nextMoveUci: String? = null
+) {
+    val compatible: Boolean get() = status == OpeningCompatibilityStatus.COMPATIBLE
+}
+
+data class OpeningSuggestion(
+    val entry: OpeningEntry,
+    val matchedPly: Int,
+    val nextMoveUci: String,
+    val transposition: Boolean
+)
+
+/**
+ * Compatibility is determined from the actual next move and selected player color,
+ * not from a display name or the catalog's broad side metadata.
+ */
+object OpeningCompatibilityResolver {
+    fun resolve(
+        fen: String,
+        selectedColor: OpeningPlayerColor,
+        indexedMatch: OpeningIndexMatch?
+    ): OpeningCompatibilityResult {
+        if (indexedMatch == null) return OpeningCompatibilityResult(OpeningCompatibilityStatus.POSITION_MISMATCH)
+        if (indexedMatch.nextMoveUci.isBlank()) return OpeningCompatibilityResult(OpeningCompatibilityStatus.NO_CONTINUATION)
+        val sideToMove = fen.trim().split(Regex("\\s+")).getOrNull(1)
+        val expectedSide = if (selectedColor == OpeningPlayerColor.WHITE) "w" else "b"
+        if (sideToMove != expectedSide) return OpeningCompatibilityResult(OpeningCompatibilityStatus.WRONG_TURN)
+        val board = runCatching { Board().apply { loadFromFen(fen) } }.getOrNull()
+            ?: return OpeningCompatibilityResult(OpeningCompatibilityStatus.ILLEGAL_MOVE)
+        val legal = runCatching { board.legalMoves().any { it.toString().equals(indexedMatch.nextMoveUci, true) } }
+            .getOrDefault(false)
+        return if (legal) OpeningCompatibilityResult(OpeningCompatibilityStatus.COMPATIBLE, indexedMatch.nextMoveUci.lowercase())
+        else OpeningCompatibilityResult(OpeningCompatibilityStatus.ILLEGAL_MOVE)
+    }
+}
+
+/** Multi-match live discovery backed by the global position index, not loaded-family caches. */
+class OpeningSuggestionEngine(
+    private val entries: () -> List<OpeningEntry>,
+    private val indexedMatches: (String) -> List<OpeningIndexMatch>
+) {
+    constructor(repository: OpeningRepository) : this(repository::all, repository::indexedMatches)
+
+    fun findCompatibleOpenings(
+        fen: String,
+        gamePly: Int,
+        selectedColor: OpeningPlayerColor
+    ): List<OpeningSuggestion> {
+        val entriesById = entries().associateBy { it.id }
+        return indexedMatches(fen).asSequence()
+            .mapNotNull { indexed ->
+                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                val compatibility = OpeningCompatibilityResolver.resolve(fen, selectedColor, indexed)
+                if (!compatibility.compatible) return@mapNotNull null
+                OpeningSuggestion(
+                    entry = entry,
+                    matchedPly = indexed.ply,
+                    nextMoveUci = compatibility.nextMoveUci ?: return@mapNotNull null,
+                    transposition = indexed.ply != gamePly
+                )
+            }
+            .distinctBy { it.entry.id to it.nextMoveUci }
+            .sortedWith(compareByDescending<OpeningSuggestion> { it.matchedPly }.thenBy { it.entry.name }.thenBy { it.entry.eco })
+            .toList()
+    }
+
+    /** Finds alternatives related by catalog family, without hardcoding any opening name. */
+    fun findCompatibleAlternatives(
+        selected: OpeningEntry,
+        fen: String,
+        gamePly: Int,
+        selectedColor: OpeningPlayerColor
+    ): List<OpeningSuggestion> {
+        val allEntries = entries()
+        val entriesById = allEntries.associateBy { it.id }
+        val relatedIds = allEntries.asSequence()
+            .filter { it.id != selected.id && it.family.equals(selected.family, ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+        if (relatedIds.isEmpty()) return emptyList()
+        return indexedMatches(fen).asSequence()
+            .filter { it.entryId in relatedIds }
+            .mapNotNull { indexed ->
+                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                val compatibility = OpeningCompatibilityResolver.resolve(fen, selectedColor, indexed)
+                if (!compatibility.compatible) return@mapNotNull null
+                OpeningSuggestion(
+                    entry = entry,
+                    matchedPly = indexed.ply,
+                    nextMoveUci = compatibility.nextMoveUci ?: return@mapNotNull null,
+                    transposition = indexed.ply != gamePly
+                )
+            }
+            .distinctBy { it.entry.id to it.nextMoveUci }
+            .sortedWith(compareByDescending<OpeningSuggestion> { it.matchedPly }.thenBy { it.entry.name }.thenBy { it.entry.eco })
+            .toList()
+    }
+}
 
 /** Position matching uses placement, side-to-move, castling and en-passant fields. */
 class OpeningMatcher private constructor(
@@ -331,9 +477,18 @@ class AdaptiveOpeningEngine(
         return matcher.repertoireMoves(fen, progress.selected, cachedOnly = true)
     }
 
-    fun identifyActualOpening(fen: String, gamePly: Int): OpeningMatch? =
-        // Actual-opening metadata must never cause all 3,865 paths to be built on a live move.
-        matcher.matchPosition(fen, gamePly, cachedOnly = true)
+    fun identifyActualOpening(fen: String, gamePly: Int): OpeningMatch? {
+        val entriesById = repository.all().associateBy { it.id }
+        return repository.indexedMatches(fen).asSequence()
+            .mapNotNull { indexed ->
+                val entry = entriesById[indexed.entryId] ?: return@mapNotNull null
+                OpeningMatch(entry, indexed.ply, indexed.nextMoveUci.takeIf(String::isNotBlank), indexed.ply != gamePly)
+            }
+            .maxWithOrNull(compareBy<OpeningMatch> { it.matchedPly }
+                .thenBy { it.nextMoveUci != null }
+                .thenBy { it.entry.name.length }
+                .thenBy { it.entry.eco })
+    }
 }
 
 

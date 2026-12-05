@@ -56,6 +56,7 @@ def main() -> None:
 
     expected_ids = {str(e["id"]) for e in entries}
     generated_ids: set[str] = set()
+    expected_position_index: dict[str, list[dict[str, object]]] = {}
     for shard in expected:
         path = VARIATIONS / f"{shard}.json.gz"
         if not path.is_file():
@@ -75,8 +76,41 @@ def main() -> None:
             if any(not isinstance(p.get("fenKey"), str) or not isinstance(p.get("nextMoveUci"), str) for p in positions):
                 fail(f"malformed position in {path.name}, line {line_id}")
             generated_ids.add(line_id)
+            for ply, position in enumerate(positions):
+                expected_position_index.setdefault(position["fenKey"], []).append({
+                    "entryId": line_id,
+                    "ply": ply,
+                    "nextMoveUci": position["nextMoveUci"],
+                })
     if expected_ids - generated_ids:
         fail(f"{len(expected_ids - generated_ids)} catalog lines missing generated paths")
+    for matches in expected_position_index.values():
+        matches.sort(key=lambda match: (str(match["entryId"]), int(match["ply"])))
+
+    position_index_dir = VARIATIONS / "position_index"
+    index_shards = {
+        hashlib.sha256(position_key.encode("utf-8")).hexdigest()[:2]
+        for position_key in expected_position_index
+    }
+    if manifest.get("positionIndexShards") != len(index_shards):
+        fail(f"position-index shard count {manifest.get('positionIndexShards')} != expected {len(index_shards)}")
+    generated_position_index: dict[str, list[dict[str, object]]] = {}
+    for shard in sorted(index_shards):
+        path = position_index_dir / f"{shard}.json.gz"
+        if not path.is_file():
+            fail(f"generated position-index shard missing: {path}")
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as stream:
+                shard_index = json.load(stream)
+        except Exception as exc:
+            fail(f"generated position-index shard {path.name} is corrupt: {exc}")
+        if not isinstance(shard_index, dict) or not shard_index:
+            fail(f"generated position-index shard is empty: {path.name}")
+        generated_position_index.update(shard_index)
+    if generated_position_index != expected_position_index:
+        fail("generated global position index does not exactly match the family variation paths")
+    if manifest.get("indexedPositions") != len(expected_position_index):
+        fail("manifest indexedPositions does not match the generated index")
 
     # Critical end-to-end check: aapt2 expands .gz assets and strips the suffix.
     if not APK.is_file():
@@ -92,6 +126,17 @@ def main() -> None:
         packaged_entries = packaged_catalog.get("entries", [])
         if len(packaged_entries) != len(entries):
             fail(f"APK catalog entry count {len(packaged_entries)} != source count {len(entries)}")
+
+        packaged_position_index: dict[str, list[dict[str, object]]] = {}
+        for shard in sorted(index_shards):
+            packaged_path = f"assets/opening_variation/position_index/{shard}.json"
+            if packaged_path not in names:
+                fail(f"APK missing runtime position-index shard {packaged_path}")
+            if f"assets/opening_variation/position_index/{shard}.json.gz" in names:
+                fail(f"unexpected .gz runtime position-index path for {shard}")
+            packaged_position_index.update(decode_json(apk.read(packaged_path), packaged_path))
+        if packaged_position_index != expected_position_index:
+            fail("packaged APK global position index differs from generated source index")
 
         packaged_ids: set[str] = set()
         for shard in expected:
@@ -115,8 +160,9 @@ def main() -> None:
     print("OPENING ASSET VERIFICATION PASS")
     print(f"Source catalog GZIP: valid, {len(entries)} entries")
     print(f"Generated GZIP shards: {len(expected)}, {len(generated_ids)} opening paths")
-    print(f"Actual APK: catalog JSON present, {len(packaged_ids)} opening paths present")
-    print("Verified Android runtime paths: openings/opening_catalog.json and opening_variation/<sha256-family>.json")
+    print(f"Global position index: {len(index_shards)} shards, {len(expected_position_index)} unique positions")
+    print(f"Actual APK: catalog, {len(packaged_ids)} opening paths, and all position-index shards present")
+    print("Verified Android runtime paths: opening_catalog.json, family shards, and position_index/<sha256-prefix>.json")
 
 
 if __name__ == "__main__":

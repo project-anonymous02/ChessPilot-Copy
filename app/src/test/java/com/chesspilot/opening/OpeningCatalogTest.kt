@@ -93,3 +93,93 @@ class StrictOpeningMoveResolverTest {
         assertNull(StrictOpeningMoveResolver.resolve(startFen, "e2e5", listOf("e2e5")))
     }
 }
+
+class OpeningCompatibilityResolverTest {
+    private val afterE4E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
+    @Test fun compatibilityUsesActualTurnAndLegalMoveRatherThanOpeningNameOrSideMetadata() {
+        val result = OpeningCompatibilityResolver.resolve(
+            afterE4E5,
+            OpeningPlayerColor.WHITE,
+            OpeningIndexMatch("catalog-entry-black-labeled", 2, "g1f3")
+        )
+        assertTrue(result.compatible)
+        assertEquals("g1f3", result.nextMoveUci)
+    }
+
+    @Test fun acceptsBlackRepertoireOnlyWhenBlackIsActuallyToMove() {
+        val afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        val result = OpeningCompatibilityResolver.resolve(
+            afterE4,
+            OpeningPlayerColor.BLACK,
+            OpeningIndexMatch("black-defense", 1, "c7c5")
+        )
+        assertTrue(result.compatible)
+        assertEquals("c7c5", result.nextMoveUci)
+    }
+
+    @Test fun rejectsWrongTurnAndIllegalContinuation() {
+        val wrongTurn = OpeningCompatibilityResolver.resolve(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+            OpeningPlayerColor.WHITE,
+            OpeningIndexMatch("any-opening", 1, "c7c5")
+        )
+        assertEquals(OpeningCompatibilityStatus.WRONG_TURN, wrongTurn.status)
+
+        val illegal = OpeningCompatibilityResolver.resolve(
+            afterE4E5,
+            OpeningPlayerColor.WHITE,
+            OpeningIndexMatch("another-opening", 2, "e2e5")
+        )
+        assertEquals(OpeningCompatibilityStatus.ILLEGAL_MOVE, illegal.status)
+    }
+
+    @Test fun discoversMultipleGenericOpeningCandidatesAtOnePosition() {
+        val first = OpeningEntry(
+            "generic-a", "C00", "Catalog Opening A", "Family A", "black", emptyList(), emptyList(),
+            "", emptyList(), emptyList(), emptyList(), "", "", 2, ""
+        )
+        val second = first.copy(id = "generic-b", eco = "C01", name = "Catalog Opening B", family = "Family B", side = "either")
+        val engine = OpeningSuggestionEngine(
+            { listOf(first, second) },
+            { listOf(
+                OpeningIndexMatch(first.id, 2, "g1f3"),
+                OpeningIndexMatch(second.id, 2, "d2d4"),
+                OpeningIndexMatch("missing-entry", 2, "b1c3")
+            ) }
+        )
+
+        val suggestions = engine.findCompatibleOpenings(afterE4E5, 2, OpeningPlayerColor.WHITE)
+        assertEquals(listOf("generic-a", "generic-b"), suggestions.map { it.entry.id })
+        assertEquals(setOf("g1f3", "d2d4"), suggestions.map { it.nextMoveUci }.toSet())
+    }
+}
+
+class GenericOpeningAlternativeTest {
+    private val afterE4E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
+    private fun entry(id: String, name: String, family: String) = OpeningEntry(
+        id, "C00", name, family, "black", emptyList(), emptyList(),
+        "", emptyList(), emptyList(), emptyList(), "", "", 2, ""
+    )
+
+    @Test fun alternativesAreDiscoveredBySharedCatalogFamilyForAnyOpeningName() {
+        val selected = entry("selected", "Selected Defense", "Shared Family")
+        val related = entry("related", "Related Gambit", "Shared Family")
+        val unrelated = entry("unrelated", "Different Opening", "Other Family")
+        val engine = OpeningSuggestionEngine(
+            { listOf(selected, related, unrelated) },
+            { listOf(
+                OpeningIndexMatch(selected.id, 2, ""),
+                OpeningIndexMatch(related.id, 2, "g1f3"),
+                OpeningIndexMatch(unrelated.id, 2, "d2d4")
+            ) }
+        )
+
+        val alternatives = engine.findCompatibleAlternatives(
+            selected, afterE4E5, 2, OpeningPlayerColor.WHITE
+        )
+        assertEquals(listOf("related"), alternatives.map { it.entry.id })
+        assertEquals("g1f3", alternatives.single().nextMoveUci)
+    }
+}

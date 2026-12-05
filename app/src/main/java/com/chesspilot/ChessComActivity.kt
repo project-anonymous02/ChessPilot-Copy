@@ -27,6 +27,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -45,6 +46,9 @@ import com.chesspilot.opening.OpeningEntry
 import com.chesspilot.opening.OpeningRepository
 import com.chesspilot.opening.OpeningState
 import com.chesspilot.opening.OpeningMatcher
+import com.chesspilot.opening.OpeningSuggestionEngine
+import com.chesspilot.opening.OpeningSuggestion
+import com.chesspilot.opening.OpeningPlayerColor
 import com.chesspilot.opening.StrictOpeningMoveResolver
 import com.chesspilot.intelligence.ReviewAnalyzer
 import com.chesspilot.intelligence.ReviewMoveInput
@@ -73,9 +77,13 @@ private lateinit var humanModeButton: Button
 private lateinit var openingButton: Button
 private lateinit var openingRepository: OpeningRepository
 private lateinit var adaptiveOpeningEngine: AdaptiveOpeningEngine
+private lateinit var openingSuggestionEngine: OpeningSuggestionEngine
 private var selectedOpening: OpeningEntry? = null
 private var openingCatalogReady = false
 private var openingCatalogError: String? = null
+private var openingPickerEnabled = false
+private var openingPickerWaiting = false
+private var openingPickerDialog: AlertDialog? = null
 private var lastOpeningSyncKey = ""
 private var lastActualOpeningMatch: com.chesspilot.opening.OpeningMatch? = null
 private lateinit var budgetStatusView: TextView
@@ -128,8 +136,10 @@ super.onCreate(savedInstanceState)
 engine = StockfishEngine(this)
 gameRecorder = GameRecorder(GameRecordingStore(this))
 val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
+openingPickerEnabled = prefs.getBoolean("opening_picker_enabled", false)
 openingRepository = OpeningRepository(this)
 adaptiveOpeningEngine = AdaptiveOpeningEngine(openingRepository)
+openingSuggestionEngine = OpeningSuggestionEngine(openingRepository)
 Thread {
     val loaded = runCatching { openingRepository.all().size }
     runOnUiThread {
@@ -437,6 +447,50 @@ val gamePlyForOpening = gameRecorder.games().firstOrNull {
 val openingMovesForPosition = if (shouldEngineMoveNow && openingCatalogReady) {
     adaptiveOpeningEngine.repertoireCandidateMoves(fen, gamePlyForOpening)
 } else emptySet()
+if (openingPickerWaiting) {
+    if (previousObservedFen != fen && shouldEngineMoveNow) {
+        val waitingColor = when (selectedSide) {
+            AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+            AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+            AutoMoveSide.IGNORE -> null
+        }
+        val refreshedSuggestions = waitingColor?.let { color ->
+            runCatching { openingSuggestionEngine.findCompatibleOpenings(fen, gamePlyForOpening, color) }
+                .getOrDefault(emptyList())
+        }.orEmpty()
+        openingPickerDialog?.dismiss()
+        if (refreshedSuggestions.isNotEmpty()) {
+            showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), refreshedSuggestions)
+            return
+        }
+        openingPickerWaiting = false
+        status.text = "Posisi berubah dan tidak ada lagi opening yang cocok • Auto Move kembali ke kebijakan normal."
+    } else {
+        return
+    }
+}
+if (shouldEngineMoveNow && gamePlyForOpening > 0 && openingCatalogReady && openingPickerEnabled && selectedOpening == null) {
+    val playerColor = when (selectedSide) {
+        AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+        AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+        AutoMoveSide.IGNORE -> null
+    }
+    val liveSuggestions = playerColor?.let {
+        runCatching { openingSuggestionEngine.findCompatibleOpenings(fen, gamePlyForOpening, it) }
+            .getOrElse { error ->
+                status.text = "Opening suggestions gagal dimuat: ${error.message ?: error.javaClass.simpleName}"
+                emptyList()
+            }
+    }.orEmpty()
+    if (liveSuggestions.isNotEmpty()) {
+        cancelPendingAutoMove()
+        engine.stop()
+        openingPickerWaiting = true
+        status.text = "Opening cocok ditemukan • menunggu pilihan. Auto Move ditahan, board monitor tetap aktif."
+        showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), liveSuggestions)
+        return
+    }
+}
 val fullmove = fen.split(Regex("\\s+")).getOrNull(5)?.toIntOrNull() ?: 0
 if (lastIntelligenceFullmove > 0 && fullmove in 1 until lastIntelligenceFullmove) {
     cancelEventPlayback()
@@ -1011,7 +1065,7 @@ private fun updateOpeningButton() {
     }
 }
 
-private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
+private fun showOpeningPicker(prefs: android.content.SharedPreferences, suppliedSuggestions: List<OpeningSuggestion> = emptyList()) {
     if (!openingCatalogReady) {
         if (::status.isInitialized) status.text = "Opening catalog sedang dimuat di background…"
         Thread {
@@ -1036,12 +1090,51 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(8), dp(16), dp(4))
     }
+    val pickerSwitch = Switch(this).apply {
+        text = "Opening Picker: ON (tunggu pilihan saat opening cocok)"
+        setTextColor(Color.WHITE)
+        isChecked = openingPickerEnabled
+        setOnCheckedChangeListener { _, checked ->
+            openingPickerEnabled = checked
+            prefs.edit().putBoolean("opening_picker_enabled", checked).apply()
+            text = if (checked) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
+            if (!checked && openingPickerWaiting) {
+                openingPickerWaiting = false
+                openingPickerDialog?.dismiss()
+                status.text = "Opening Picker OFF • Auto Move dilanjutkan tanpa menunggu pilihan."
+                reanalyzeLatestPosition()
+            }
+        }
+    }
+    pickerSwitch.text = if (openingPickerEnabled) "Opening Picker: ON (tunggu pilihan saat opening cocok)" else "Opening Picker: OFF (Auto Move berjalan normal)"
+    val liveSuggestions = suppliedSuggestions.ifEmpty {
+        val fen = latestBoardFen
+        val color = when (selectedSide) {
+            AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+            AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+            AutoMoveSide.IGNORE -> null
+        }
+        if (fen != null && color != null) runCatching {
+            openingSuggestionEngine.findCompatibleOpenings(fen, fenToPly(fen), color)
+        }.getOrDefault(emptyList()) else emptyList()
+    }
+    val suggestionSummary = TextView(this).apply {
+        text = if (liveSuggestions.isEmpty()) "Tidak ada opening yang cocok dengan posisi saat ini. Gunakan pencarian untuk memilih manual."
+        else "OPENING YANG COCOK (${liveSuggestions.size})\n" + liveSuggestions.take(8).joinToString("\n") {
+            "${it.entry.eco} • ${it.entry.name} • langkah: ${it.nextMoveUci}${if (it.transposition) " • transposisi" else ""}"
+        }
+        textSize = 11f
+        setTextColor(Color.rgb(190, 215, 230))
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+    }
     val search = EditText(this).apply {
         hint = "Cari nama opening, variasi, atau ECO…"
         isSingleLine = true
         setText(selectedOpening?.name.orEmpty())
     }
     val list = ListView(this)
+    container.addView(pickerSwitch, LinearLayout.LayoutParams(-1, dp(44)))
+    container.addView(suggestionSummary, LinearLayout.LayoutParams(-1, -2))
     container.addView(search, LinearLayout.LayoutParams(-1, dp(48)))
     container.addView(list, LinearLayout.LayoutParams(-1, dp(380)))
     var results = emptyList<OpeningEntry>()
@@ -1065,7 +1158,8 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
     }
     list.adapter = adapter
     fun refresh(query: String) {
-        results = openingRepository.search(query, limit = 180)
+        val searched = openingRepository.search(query, limit = 180)
+        results = (liveSuggestions.map { it.entry } + searched).distinctBy { it.id }.take(200)
         adapter.clear()
         adapter.addAll(results)
         adapter.notifyDataSetChanged()
@@ -1083,31 +1177,77 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
         .setNegativeButton("No Opening", null)
         .setPositiveButton("Tutup", null)
         .create()
+    openingPickerDialog = dialog
+    dialog.setOnDismissListener {
+        if (openingPickerDialog === dialog) openingPickerDialog = null
+    }
+    fun commitSelection(entry: OpeningEntry) {
+        cancelPendingAutoMove()
+        selectedOpening = entry
+        openingPickerWaiting = false
+        adaptiveOpeningEngine.select(entry)
+        status.text = "Menyiapkan repertoire ${entry.name} di background…"
+        Thread {
+            val prepared = openingRepository.prepareRepertoire(entry)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && selectedOpening?.id == entry.id) {
+                    status.text = "Repertoire siap • $prepared jalur tervalidasi"
+                    reanalyzeLatestPosition()
+                }
+            }
+        }.start()
+        prefs.edit()
+            .putString("selected_opening_id", entry.id)
+            .putBoolean("opening_manually_cancelled", false)
+            .apply()
+        updateOpeningButton()
+        dialog.dismiss()
+        status.text = "Repertoire dipilih: ${entry.name}. Engine akan mengikuti jalur yang cocok dengan posisi aktual."
+        if (autoMoveEnabled) reanalyzeLatestPosition()
+    }
+
     list.setOnItemClickListener { _, _, position, _ ->
         val entry = results.getOrNull(position) ?: return@setOnItemClickListener
-        showOpeningDetails(entry) {
-            cancelPendingAutoMove()
-            selectedOpening = entry
-            adaptiveOpeningEngine.select(entry)
-            status.text = "Menyiapkan repertoire ${entry.name} di background…"
-            Thread {
-                val prepared = openingRepository.prepareRepertoire(entry)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && selectedOpening?.id == entry.id) {
-                        status.text = "Repertoire siap • $prepared jalur tervalidasi"
-                        reanalyzeLatestPosition()
-                    }
-                }
-            }.start()
-            prefs.edit()
-                .putString("selected_opening_id", entry.id)
-                .putBoolean("opening_manually_cancelled", false)
-                .apply()
-            updateOpeningButton()
-            dialog.dismiss()
-            status.text = "Repertoire dipilih: ${entry.name}. Engine akan mengikuti jalur yang cocok dengan posisi aktual."
-            if (autoMoveEnabled) reanalyzeLatestPosition()
+        val color = when (selectedSide) {
+            AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
+            AutoMoveSide.BLACK -> OpeningPlayerColor.BLACK
+            AutoMoveSide.IGNORE -> null
         }
+        val currentFen = latestBoardFen
+        val sideToMove = currentFen?.trim()?.split(Regex("\\s+"))?.getOrNull(1)
+        val selectedTurn = when (color) {
+            OpeningPlayerColor.WHITE -> "w"
+            OpeningPlayerColor.BLACK -> "b"
+            null -> null
+        }
+        if (color != null && currentFen != null && sideToMove == selectedTurn) {
+            val indexed = runCatching { openingRepository.indexedMatches(currentFen) }.getOrDefault(emptyList())
+            val selectedMatch = indexed.firstOrNull { it.entryId == entry.id }
+            val compatibility = com.chesspilot.opening.OpeningCompatibilityResolver.resolve(currentFen, color, selectedMatch)
+            if (!compatibility.compatible) {
+                val alternatives = openingSuggestionEngine.findCompatibleAlternatives(
+                    entry, currentFen, fenToPly(currentFen), color
+                )
+                if (alternatives.isNotEmpty()) {
+                    val recommended = alternatives.first()
+                    val alternativesText = alternatives.take(8).joinToString("\n") {
+                        "• ${it.entry.name} (${it.entry.eco}) — ${it.nextMoveUci}"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Opening tidak kompatibel dengan warna saat ini")
+                        .setMessage("Tidak ditemukan kelanjutan legal untuk ${entry.name} pada giliran warna yang dipilih.\n\nAlternatif valid dari family yang sama:\n$alternativesText\n\nPilih alternatif pertama?")
+                        .setPositiveButton("YES") { _, _ ->
+                            showOpeningDetails(recommended.entry) { commitSelection(recommended.entry) }
+                        }
+                        .setNegativeButton("NO", null)
+                        .show()
+                } else {
+                    status.text = "Tidak ada kelanjutan atau alternatif satu-family yang tervalidasi untuk ${entry.name} pada posisi dan warna ini."
+                }
+                return@setOnItemClickListener
+            }
+        }
+        showOpeningDetails(entry) { commitSelection(entry) }
     }
     dialog.setOnShowListener {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = selectedOpening != null
@@ -1115,6 +1255,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
             cancelPendingAutoMove()
             cancelEventPlayback()
             adaptiveOpeningEngine.clear()
+            openingPickerWaiting = false
             selectedOpening = null
             lastOpeningSyncKey = ""
             lastActualOpeningMatch = null
@@ -1128,6 +1269,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences) {
             cancelPendingAutoMove()
             cancelEventPlayback()
             adaptiveOpeningEngine.cancel()
+            openingPickerWaiting = false
             prefs.edit().putBoolean("opening_manually_cancelled", true).apply()
             updateOpeningButton()
             dialog.dismiss()
