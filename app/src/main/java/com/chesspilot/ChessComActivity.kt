@@ -475,6 +475,7 @@ if (openingPickerWaiting) {
         }.orEmpty()
         openingPickerDialog?.dismiss()
         if (refreshedSuggestions.isNotEmpty()) {
+            openingSessionController.waitForSelection(openingSessionKey, fen, refreshedSuggestions.map { it.entry.id })
             showOpeningPicker(getSharedPreferences("chesspilot_preferences", MODE_PRIVATE), refreshedSuggestions)
             return
         }
