@@ -293,6 +293,24 @@ class OpeningSuggestionEngine(
             .toList()
     }
 
+    /** Applies an Elo policy to catalog-root IDs, resolving them to their actual families. */
+    fun findPolicyOpenings(
+        fen: String,
+        gamePly: Int,
+        selectedColor: OpeningPlayerColor,
+        policy: OpeningPolicy
+    ): List<OpeningSuggestion> {
+        if (gamePly > policy.maxPly || policy.repertoireIds.isEmpty()) return emptyList()
+        val allowedFamilies = entries().asSequence()
+            .filter { it.id in policy.repertoireIds }
+            .map { it.family }
+            .toSet()
+        if (allowedFamilies.isEmpty()) return emptyList()
+        return findCompatibleOpenings(fen, gamePly, selectedColor)
+            .filter { it.entry.family in allowedFamilies }
+            .filter { policy.allowTranspositions || !it.transposition }
+    }
+
     /** Finds alternatives related by catalog family, without hardcoding any opening name. */
     fun findCompatibleAlternatives(
         selected: OpeningEntry,

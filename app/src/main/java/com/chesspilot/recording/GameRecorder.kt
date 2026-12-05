@@ -164,6 +164,25 @@ class GameRecorder(private val store: GameRecordingStore) {
         return storageFailure == null
     }
 
+    /** Attach catalog identity and book/deviation status to the latest confirmed move. */
+    @Synchronized
+    fun updateLastMoveOpeningMetadataForMove(gameId: String, moveUci: String, metadata: RecordedOpeningMoveMetadata): Boolean {
+        if (storageFailure != null || gameId.isBlank() || moveUci.isBlank()) return false
+        val target = games.firstOrNull { game ->
+            game.id == gameId && game.source == RecordedGame.SOURCE_LIVE &&
+                game.moves.lastOrNull()?.uci?.equals(moveUci, ignoreCase = true) == true
+        } ?: return false
+        val lastMove = target.moves.lastOrNull() ?: return false
+        if (lastMove.opening == metadata) return true
+        val updated = target.copy(
+            updatedAtMs = System.currentTimeMillis(),
+            moves = target.moves.dropLast(1) + lastMove.copy(opening = metadata)
+        )
+        games = games.map { if (it.id == target.id) updated else it }
+        persist(updated)
+        return storageFailure == null
+    }
+
     @Synchronized
     fun updateGameMetadata(gameId: String, humanModeElo: String?, opening: RecordedOpeningMetadata?): Boolean {
         if (storageFailure != null) return false

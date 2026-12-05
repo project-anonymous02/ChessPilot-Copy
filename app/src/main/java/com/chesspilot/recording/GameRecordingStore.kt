@@ -131,6 +131,9 @@ class GameRecordingStore(context: Context) {
             .put("state", opening.state)
             .put("lastMatchingPly", opening.lastMatchingPly)
             .put("manuallyCancelled", opening.manuallyCancelled)
+            .put("actualOpeningId", opening.actualOpeningId)
+            .put("openingPolicy", opening.openingPolicy)
+            .put("selectionMode", opening.selectionMode)
         })
         .put("moves", JSONArray().apply {
             game.moves.forEach { move ->
@@ -143,6 +146,15 @@ class GameRecordingStore(context: Context) {
                     .put("timestampMs", move.timestampMs)
                     .put("fenBefore", move.fenBefore)
                     .apply {
+                        move.opening?.let { metadata ->
+                            put("opening", JSONObject()
+                                .put("openingId", metadata.openingId)
+                                .put("openingName", metadata.openingName)
+                                .put("variationId", metadata.variationId)
+                                .put("variationName", metadata.variationName)
+                                .put("isBookMove", metadata.isBookMove)
+                                .put("wasDeviation", metadata.wasDeviation))
+                        }
                         move.analysis?.let { metadata ->
                             put("analysis", JSONObject()
                                 .put("phase", metadata.phase)
@@ -205,7 +217,15 @@ class GameRecordingStore(context: Context) {
                                 reviewLabel = metadata.optString("reviewLabel").takeIf(String::isNotBlank)
                             )
                         },
-                        fenBefore = item.optString("fenBefore", previousFen).ifBlank { previousFen }
+                        fenBefore = item.optString("fenBefore", previousFen).ifBlank { previousFen },
+                        opening = item.optJSONObject("opening")?.let { metadata -> RecordedOpeningMoveMetadata(
+                            openingId = metadata.optString("openingId").takeIf(String::isNotBlank),
+                            openingName = metadata.optString("openingName").takeIf(String::isNotBlank),
+                            variationId = metadata.optString("variationId").takeIf(String::isNotBlank),
+                            variationName = metadata.optString("variationName").takeIf(String::isNotBlank),
+                            isBookMove = metadata.optBoolean("isBookMove", false),
+                            wasDeviation = metadata.optBoolean("wasDeviation", false)
+                        ) }
                     ))
                     previousFen = item.optString("fenAfter", previousFen)
                 }
@@ -226,7 +246,10 @@ class GameRecordingStore(context: Context) {
                 variation = opening.optString("variation").takeIf(String::isNotBlank),
                 state = opening.optString("state", "NOT_STARTED"),
                 lastMatchingPly = opening.optInt("lastMatchingPly").takeIf { opening.has("lastMatchingPly") },
-                manuallyCancelled = opening.optBoolean("manuallyCancelled", false)
+                manuallyCancelled = opening.optBoolean("manuallyCancelled", false),
+                actualOpeningId = opening.optString("actualOpeningId").takeIf(String::isNotBlank),
+                openingPolicy = opening.optString("openingPolicy").takeIf(String::isNotBlank),
+                selectionMode = opening.optString("selectionMode").takeIf(String::isNotBlank)
             ) }
         )
     }
