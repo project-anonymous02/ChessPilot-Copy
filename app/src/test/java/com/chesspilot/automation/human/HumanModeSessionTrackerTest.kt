@@ -70,14 +70,17 @@ class HumanModeSessionTrackerTest {
             humanModeElo = HumanEloProfile.ELO_1000.label,
             moves = listOf(
                 RecordedMove(1, "White", "e4", "e2e4", "after-1", 1L,
-                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, moveQuality = "BEST_MOVE"),
+                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, humanModeControlled = true, moveQuality = "BEST_MOVE"),
                     fenBefore = "before-1"),
                 RecordedMove(2, "Black", "e5", "e7e5", "after-2", 2L,
-                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_100.label, moveQuality = "BLUNDER"),
+                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, humanModeControlled = false, moveQuality = "BLUNDER"),
                     fenBefore = "before-2"),
                 RecordedMove(3, "White", "Nf3", "g1f3", "after-3", 3L,
-                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, moveQuality = "MISTAKE"),
-                    fenBefore = "before-3")
+                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, humanModeControlled = true, moveQuality = "MISTAKE"),
+                    fenBefore = "before-3"),
+                RecordedMove(4, "Black", "Nc6", "b8c6", "after-4", 4L,
+                    analysis = RecordedAnalysisMetadata(humanMode = HumanEloProfile.ELO_1000.label, moveQuality = "BLUNDER"),
+                    fenBefore = "before-4")
             )
         )
 

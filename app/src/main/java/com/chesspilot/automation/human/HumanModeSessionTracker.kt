@@ -118,6 +118,9 @@ class HumanModeSessionTracker(
             val gameProfileMatches = game.humanModeElo == profile.label || game.humanModeElo == profile.name
             game.moves.forEach { move ->
                 val metadata = move.analysis ?: return@forEach
+                // Never reconstruct from opponent moves or legacy records that lack
+                // explicit side-control provenance; their profile label alone is insufficient.
+                if (metadata.humanModeControlled != true) return@forEach
                 val moveProfileMatches = metadata.humanMode == profile.label || metadata.humanMode == profile.name ||
                     (metadata.humanMode == null && gameProfileMatches)
                 if (!moveProfileMatches) return@forEach

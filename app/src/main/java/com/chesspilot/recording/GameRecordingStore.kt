@@ -109,6 +109,7 @@ class GameRecordingStore(context: Context) {
                     mateDistance = metadata.mateDistance ?: previous.mateDistance,
                     searchDepth = metadata.searchDepth ?: previous.searchDepth,
                     humanMode = metadata.humanMode ?: previous.humanMode,
+                    humanModeControlled = metadata.humanModeControlled ?: previous.humanModeControlled,
                     eventIds = if (metadata.eventIds.isEmpty()) previous.eventIds else (previous.eventIds + metadata.eventIds).distinct(),
                     moveQuality = metadata.moveQuality ?: previous.moveQuality,
                     bestMoveUci = metadata.bestMoveUci ?: previous.bestMoveUci,
@@ -180,6 +181,7 @@ class GameRecordingStore(context: Context) {
                                 .put("mateDistance", metadata.mateDistance)
                                 .put("searchDepth", metadata.searchDepth)
                                 .put("humanMode", metadata.humanMode)
+                                .put("humanModeControlled", metadata.humanModeControlled)
                                 .put("eventIds", JSONArray(metadata.eventIds))
                                 .put("moveQuality", metadata.moveQuality)
                                 .put("bestMoveUci", metadata.bestMoveUci)
@@ -224,6 +226,7 @@ class GameRecordingStore(context: Context) {
                                 mateDistance = metadata.optInt("mateDistance").takeIf { metadata.has("mateDistance") },
                                 searchDepth = metadata.optInt("searchDepth").takeIf { metadata.has("searchDepth") },
                                 humanMode = metadata.optString("humanMode").takeIf(String::isNotBlank),
+                                humanModeControlled = if (metadata.has("humanModeControlled")) metadata.optBoolean("humanModeControlled") else null,
                                 eventIds = buildList { for (eventIndex in 0 until eventArray.length()) add(eventArray.optString(eventIndex)) },
                                 moveQuality = metadata.optString("moveQuality").takeIf(String::isNotBlank),
                                 bestMoveUci = metadata.optString("bestMoveUci").takeIf(String::isNotBlank),

@@ -144,13 +144,13 @@ class GameRecorder(private val store: GameRecordingStore) {
 
     /** Attach Auto Move 3.0 analysis to the latest confirmed live-board move. */
     @Synchronized
-    fun updateLastMoveAnalysisForMove(moveUci: String, metadata: RecordedAnalysisMetadata): Boolean {
-        if (storageFailure != null || moveUci.isBlank()) return false
+    fun updateLastMoveAnalysisForMove(gameId: String?, moveUci: String, metadata: RecordedAnalysisMetadata): Boolean {
+        if (storageFailure != null || gameId.isNullOrBlank() || moveUci.isBlank()) return false
         // A terminal candidate may have completed the game before the engine
         // callback arrives. Match the latest live archive by its final UCI move
         // rather than requiring RECORDING status.
         val active = games.firstOrNull { game ->
-            game.source == RecordedGame.SOURCE_LIVE &&
+            game.id == gameId && game.source == RecordedGame.SOURCE_LIVE &&
                 game.moves.lastOrNull()?.uci?.equals(moveUci, ignoreCase = true) == true
         } ?: return false
         val lastMove = active.moves.lastOrNull() ?: return false

@@ -641,8 +641,9 @@ if (moveBeforeFen != null && moveBeforeUci != null) {
         ))).results.firstOrNull()
     }
     gameRecorder.updateLastMoveAnalysisForMove(
-        moveBeforeUci,
-        RecordedAnalysisMetadata(
+        gameId = activeLiveGame?.id,
+        moveUci = moveBeforeUci,
+        metadata = RecordedAnalysisMetadata(
             phase = beforeMoveState.lastSearchPhase?.phase?.label,
             complexity = beforeMoveState.lastSearchComplexity?.category?.name,
             budgetAllocatedMs = beforeMoveState.lastSearchAllocationMs,
@@ -651,6 +652,8 @@ if (moveBeforeFen != null && moveBeforeUci != null) {
             mateDistance = (beforeMoveState.latestAnalysis?.scoreDetail as? com.chesspilot.engine.EngineScore.Mate)?.distance,
             searchDepth = beforeMoveState.latestAnalysis?.depth,
             humanMode = intelligenceProfile().label,
+            humanModeControlled = autoMoveEnabled && moverIsControlledSide && humanModeEnabled &&
+                humanEloProfile != HumanEloProfile.STOCKFISH,
             eventIds = moveEventIds,
             moveQuality = reviewMove?.label?.name ?: moveQuality.quality.name,
             bestMoveUci = beforeAnalysis?.bestMoveUci,

@@ -9,6 +9,8 @@ data class RecordedAnalysisMetadata(
     val mateDistance: Int? = null,
     val searchDepth: Int? = null,
     val humanMode: String? = null,
+    /** True only when the recorded move was played by the selected Human Mode side. */
+    val humanModeControlled: Boolean? = null,
     val eventIds: List<String> = emptyList(),
     val moveQuality: String? = null,
     val bestMoveUci: String? = null,
