@@ -19,6 +19,13 @@ class HumanModeSessionTrackerTest {
         assertEquals(1, tracker.snapshot().confirmedMoveCount)
     }
 
+    @Test fun elo100NeverCountsBrilliantMoves() {
+        val tracker = HumanModeSessionTracker("beginner", HumanEloProfile.ELO_100)
+        assertFalse(tracker.recordConfirmedMove("fen|e2e4", MoveQuality.BRILLIANT))
+        assertEquals(0, tracker.snapshot().count(MoveQuality.BRILLIANT))
+        assertEquals(0, tracker.snapshot().confirmedMoveCount)
+    }
+
     @Test fun profileTargetsMatchTheRequestedDistributionBands() {
         val beginner = HumanQualityTarget.forProfile(HumanEloProfile.ELO_100)
         assertFalse(beginner.ranges.containsKey(MoveQuality.BRILLIANT))

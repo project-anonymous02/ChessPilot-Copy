@@ -70,6 +70,7 @@ class HumanModeSessionTracker(
     @Synchronized
     fun recordConfirmedMove(moveKey: String, quality: MoveQuality): Boolean {
         if (profile == HumanEloProfile.STOCKFISH || moveKey.isBlank() || quality == MoveQuality.UNCLASSIFIED) return false
+        if (profile == HumanEloProfile.ELO_100 && quality == MoveQuality.BRILLIANT) return false
         if (!recordedMoveKeys.add(moveKey)) return false
         counts[quality] = (counts[quality] ?: 0) + 1
         // Bound memory in long-running or resumed sessions while retaining idempotency for recent moves.

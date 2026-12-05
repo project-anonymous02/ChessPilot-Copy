@@ -60,7 +60,14 @@ object HumanMoveSelector {
                     .coerceAtLeast(0.2)).toInt().coerceAtLeast(if (base > 0) 1 else 0)
             }
             val loss = (bestScore - score).coerceAtLeast(0)
-            val predictedQuality = qualityForLoss(loss)
+            // The engine's principal candidate is the only candidate that can be
+            // predicted as BEST. A tied MultiPV alternative is still not the engine's
+            // selected best move and must not consume the rare BEST budget.
+            val predictedQuality = if (candidate.multipv == 1 && loss == 0) {
+                com.chesspilot.intelligence.MoveQuality.BEST
+            } else {
+                qualityForLoss(loss.coerceAtLeast(1))
+            }
             val target = session?.takeIf { it.profile == profile }?.targets?.get(predictedQuality)
             val observed = session?.takeIf { it.profile == profile }?.count(predictedQuality) ?: 0
             when {
