@@ -65,6 +65,13 @@ object HumanMoveSelector {
             val observed = session?.takeIf { it.profile == profile }?.count(predictedQuality) ?: 0
             when {
                 target == null -> complexityAdjusted
+                // Best moves are deliberately scarce at beginner profiles. A target
+                // shortfall must never force the engine's top move; the target is a
+                // statistical guide, not a quota. Once the upper band is reached,
+                // suppress additional best-move selections where alternatives exist.
+                predictedQuality == com.chesspilot.intelligence.MoveQuality.BEST && observed >= target.last ->
+                    (complexityAdjusted * 0.15).toInt()
+                predictedQuality == com.chesspilot.intelligence.MoveQuality.BEST -> complexityAdjusted
                 observed < target.first -> maxOf(complexityAdjusted, 1) * 2
                 observed > target.last -> (complexityAdjusted * 0.2).toInt()
                 else -> complexityAdjusted

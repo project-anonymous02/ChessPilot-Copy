@@ -51,16 +51,18 @@ data class HumanModeSessionSnapshot(
     val profile: HumanEloProfile,
     val counts: Map<MoveQuality, Int>,
     val targets: Map<MoveQuality, IntRange>,
-    val confirmedMoveCount: Int
+    val confirmedMoveCount: Int,
+    val recordedMoveKeys: Set<String> = emptySet()
 ) {
     fun count(quality: MoveQuality): Int = counts[quality] ?: 0
 }
 
 /** Counts confirmed moves once per stable move key; candidate predictions are never recorded as outcomes. */
 class HumanModeSessionTracker(
-    private val gameId: String,
+    gameId: String,
     private val profile: HumanEloProfile
 ) {
+    private var gameId: String = gameId
     private val counts = MoveQuality.values().associateWith { 0 }.toMutableMap()
     private val recordedMoveKeys = LinkedHashSet<String>()
     private val target = HumanQualityTarget.forProfile(profile)
@@ -81,6 +83,59 @@ class HumanModeSessionTracker(
         profile = profile,
         counts = counts.toMap(),
         targets = target.ranges,
-        confirmedMoveCount = counts.values.sum()
+        confirmedMoveCount = counts.values.sum(),
+        recordedMoveKeys = recordedMoveKeys.toSet()
     )
+
+    /** Restore only verified outcomes. Rebinding is used when a transient automation
+     * coordinator is recreated while the durable recorded-game identity stays stable. */
+    @Synchronized
+    fun restore(snapshot: HumanModeSessionSnapshot, allowGameIdRebind: Boolean = false): Boolean {
+        if (profile != snapshot.profile || recordedMoveKeys.isNotEmpty()) return false
+        if (gameId != snapshot.gameId && !allowGameIdRebind) return false
+        if (allowGameIdRebind) gameId = snapshot.gameId
+        counts.keys.forEach { quality -> counts[quality] = (snapshot.counts[quality] ?: 0).coerceAtLeast(0) }
+        recordedMoveKeys.clear()
+        recordedMoveKeys.addAll(snapshot.recordedMoveKeys.filter(String::isNotBlank))
+        // Older snapshots without idempotency keys are not safe to restore as live
+        // state because a later callback could count an already archived move again.
+        if (recordedMoveKeys.isEmpty() && snapshot.confirmedMoveCount > 0) {
+            counts.keys.forEach { counts[it] = 0 }
+            return false
+        }
+        return true
+    }
+
+    companion object {
+        /** Reconstructs session counts from move metadata persisted by GameRecorder. */
+        fun fromRecordedGame(
+            game: com.chesspilot.recording.RecordedGame,
+            profile: HumanEloProfile
+        ): HumanModeSessionSnapshot? {
+            if (profile == HumanEloProfile.STOCKFISH) return null
+            val tracker = HumanModeSessionTracker(game.id, profile)
+            val gameProfileMatches = game.humanModeElo == profile.label || game.humanModeElo == profile.name
+            game.moves.forEach { move ->
+                val metadata = move.analysis ?: return@forEach
+                val moveProfileMatches = metadata.humanMode == profile.label || metadata.humanMode == profile.name ||
+                    (metadata.humanMode == null && gameProfileMatches)
+                if (!moveProfileMatches) return@forEach
+                val rawQuality = metadata.moveQuality ?: metadata.reviewLabel ?: return@forEach
+                val quality = when (rawQuality.uppercase()) {
+                    "BEST", "BEST_MOVE" -> MoveQuality.BEST
+                    "EXCELLENT" -> MoveQuality.EXCELLENT
+                    "GOOD" -> MoveQuality.GOOD
+                    "INACCURACY" -> MoveQuality.INACCURACY
+                    "MISTAKE" -> MoveQuality.MISTAKE
+                    "BLUNDER" -> MoveQuality.BLUNDER
+                    "BRILLIANT" -> MoveQuality.BRILLIANT
+                    else -> MoveQuality.UNCLASSIFIED
+                }
+                if (quality == MoveQuality.UNCLASSIFIED) return@forEach
+                val beforeFen = move.fenBefore.ifBlank { return@forEach }
+                tracker.recordConfirmedMove("${beforeFen.trim()}|${move.uci.lowercase()}", quality)
+            }
+            return tracker.snapshot().takeIf { it.confirmedMoveCount > 0 }
+        }
+    }
 }

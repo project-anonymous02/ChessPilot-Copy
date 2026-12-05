@@ -552,6 +552,13 @@ if (lastIntelligenceFullmove > 0 && fullmove in 1 until lastIntelligenceFullmove
 if (fullmove > 0) lastIntelligenceFullmove = fullmove
 val coordinator = autoMove3Coordinator ?: AutoMove3Coordinator(intelligenceGameId, intelligenceProfile())
     .also { autoMove3Coordinator = it }
+// A recreated coordinator must recover confirmed quality outcomes from the active
+// archive before selecting the next move. Only restore when the archive is at this FEN.
+if (coordinator.humanQualitySnapshot().confirmedMoveCount == 0 && activeLiveGame?.finalFen == fen) {
+    com.chesspilot.automation.human.HumanModeSessionTracker
+        .fromRecordedGame(activeLiveGame, intelligenceProfile())
+        ?.let(coordinator::restoreHumanQualitySession)
+}
 val budgetManager = if (autoMoveEnabled) {
     searchBudgetManager ?: newSearchBudgetManager().also { searchBudgetManager = it }
 } else null

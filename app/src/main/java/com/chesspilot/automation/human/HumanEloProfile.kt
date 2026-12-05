@@ -10,9 +10,9 @@ enum class HumanEloProfile(
     val complexitySensitivity: Double
 ) {
     // Wide candidate pool and permissive loss window: frequent inaccuracies, mistakes and blunders.
-    ELO_100("100 • pemula", 1_200, listOf(6, 14, 14, 12, 10, 8, 7, 6, 5, 4, 3, 3, 2, 2, 2, 2), 0.72, 16, 0.75),
+    ELO_100("100 • pemula", 1_200, listOf(3, 20, 17, 14, 12, 9, 7, 5, 4, 3, 2, 1, 1, 1, 1, 1), 0.72, 16, 0.75),
     // Mostly good/excellent choices, with occasional inaccuracy and fewer serious errors.
-    ELO_1000("1000 • dasar-menengah", 220, listOf(70, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0.88, 12, 0.48),
+    ELO_1000("1000 • dasar-menengah", 220, listOf(4, 28, 22, 16, 12, 8, 5, 2, 1, 1, 0, 0), 0.88, 12, 0.48),
     // Rare mistakes; choices concentrate around excellent and inaccuracy quality bands.
     ELO_2000("2000 • kuat", 120, listOf(75, 20, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 1.02, 10, 0.28),
     // Blunders are strongly suppressed; favor best, excellent and good alternatives.

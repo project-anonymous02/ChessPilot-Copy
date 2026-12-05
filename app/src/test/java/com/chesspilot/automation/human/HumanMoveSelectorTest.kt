@@ -48,23 +48,42 @@ class HumanMoveSelectorTest {
     fun elo100ChoosesInferiorMovesFrequentlyWhenTheyAreAvailable() {
         val options = candidates()
         var nonBest = 0
+        var best = 0
         repeat(500) { seed ->
             val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_100, Random(seed))
-            if (selected != "e2e4") nonBest++
+            if (selected != "e2e4") nonBest++ else best++
         }
-        assertTrue("Expected frequent inaccuracies, got $nonBest/500", nonBest >= 400)
+        assertTrue("Expected frequent weaker moves, got $nonBest/500", nonBest >= 470)
+        assertTrue("Elo 100 best moves must remain very rare, got $best/500", best <= 30)
     }
 
     @Test
     fun elo1000UsuallyPrefersTopMovesButCanChooseModeratelyInferiorMoves() {
         val options = candidates(listOf(50, 35, -80, -140, -200, -260, -320, -400))
         var nonBest = 0
+        var best = 0
         repeat(500) { seed ->
             val selected = HumanMoveSelector.select(openingFen, options, HumanEloProfile.ELO_1000, Random(seed))
-            if (selected != "e2e4") nonBest++
+            if (selected != "e2e4") nonBest++ else best++
             assertTrue(selected in setOf("e2e4", "d2d4", "c2c4", "g1f3", "b1c3"))
         }
-        assertTrue("Expected occasional inaccuracies, got $nonBest/500", nonBest in 90..180)
+        assertTrue("Elo 1000 should usually choose a non-best candidate, got $nonBest/500", nonBest >= 460)
+        assertTrue("Elo 1000 best moves must remain rare, got $best/500", best in 10..40)
+    }
+
+    @Test
+    fun bestMovesAreSuppressedAfterThePerGameTargetIsReached() {
+        val tracker = HumanModeSessionTracker("game-best-cap", HumanEloProfile.ELO_1000)
+        repeat(3) { index ->
+            tracker.recordConfirmedMove("fen-$index|e2e4", com.chesspilot.intelligence.MoveQuality.BEST)
+        }
+        val options = candidates(listOf(50, 35, -80, -140, -200, -260, -320, -400))
+        repeat(100) { seed ->
+            val selected = HumanMoveSelector.select(
+                openingFen, options, HumanEloProfile.ELO_1000, Random(seed), tracker.snapshot()
+            )
+            assertTrue("Best move should be suppressed after reaching the target", selected != "e2e4")
+        }
     }
 
     @Test

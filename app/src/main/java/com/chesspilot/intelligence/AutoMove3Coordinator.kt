@@ -272,6 +272,8 @@ class AutoMove3Coordinator(
 
     @Synchronized fun currentState(): AutoMove3State = latestState
     @Synchronized fun humanQualitySnapshot(): HumanModeSessionSnapshot = humanQualityTracker.snapshot()
+    @Synchronized fun restoreHumanQualitySession(snapshot: HumanModeSessionSnapshot): Boolean =
+        humanQualityTracker.restore(snapshot, allowGameIdRebind = true)
     @Synchronized fun latestValidAnalysis(fen: String): EngineAnalysis? = searchResults.latestFor(fen)
     @Synchronized fun events(): List<ThinkingEvent> = eventManager.eventsForGame(gameId)
     @Synchronized fun phaseHistory(): List<GamePhaseSnapshot> = phaseTransitions.toList()
