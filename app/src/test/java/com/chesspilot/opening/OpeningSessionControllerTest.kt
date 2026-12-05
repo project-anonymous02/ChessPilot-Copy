@@ -39,6 +39,14 @@ class OpeningSessionControllerTest {
         assertTrue(controller.select("game-1", "position-c", refreshed.generation, "opening-b"))
     }
 
+    @Test fun selectionCannotBeCommittedWhileWaitingForSelectedColorTurn() {
+        val controller = OpeningSessionController()
+        controller.waitForTurn("game-1", fenA)
+        val generation = controller.snapshot().generation
+        assertFalse(controller.select("game-1", fenA, generation, "opening-a"))
+        assertEquals(OpeningSessionState.WAITING_FOR_TURN, controller.snapshot().state)
+    }
+
     @Test fun changedGameInvalidatesAnOlderPickerGeneration() {
         val controller = OpeningSessionController()
         val waiting = controller.waitForSelection("game-1", fenA, listOf("opening-a"))

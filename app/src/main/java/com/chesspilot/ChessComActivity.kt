@@ -1198,6 +1198,10 @@ private fun updateOpeningButton() {
 }
 
 private fun showOpeningPicker(prefs: android.content.SharedPreferences, suppliedSuggestions: List<OpeningSuggestion> = emptyList()) {
+    if (openingSessionController.snapshot().state == OpeningSessionState.WAITING_FOR_TURN) {
+        status.text = "Opening Picker menunggu giliran warna yang dipilih sebelum pilihan dapat dikunci."
+        return
+    }
     if (!openingCatalogReady) {
         if (::status.isInitialized) status.text = "Opening catalog sedang dimuat di background…"
         Thread {
