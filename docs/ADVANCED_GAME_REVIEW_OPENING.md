@@ -14,7 +14,9 @@
 - Multi-match discovery validates each proposed next move against the current legal move set, filters by the selected player's color/turn, deduplicates by opening ID and move, and sorts deterministically.
 - Actual-opening identification uses the global position index, so it can identify matches even when the corresponding family shard has not been loaded.
 - Color compatibility is derived from the actual FEN turn and a legal indexed continuation, not the display name or `OpeningEntry.side`. Related alternatives are discovered by shared catalog family; the Caro-Kann/Alien Gambit relationship is one catalog example, not a hardcoded special case.
-- The Opening Picker has a persisted ON/OFF setting. When ON and an opening position is reached after the first move, Auto Move pauses on compatible suggestions until the user selects an opening or turns the picker OFF. The board monitor continues, and a changed FEN causes suggestions to be revalidated before the wait can continue.
+- The Opening Picker has a persisted ON/OFF setting. When ON and an opening position is reached after the first move, Auto Move pauses on compatible suggestions until the user selects an opening or turns the picker OFF. The board monitor continues, changed FENs invalidate old picker generations, and stale dialog selections are rejected.
+- `OpeningSessionController` owns the typed live session state and generation token. It distinguishes matching, waiting, locked, executing, completed, deviated, and cancelled states. Session state is in-memory; durable restoration after process death is not implemented.
+- Human Mode automatic opening policy is catalog-root-ID based. Elo 100 uses the short King's Pawn starter; Elo 1000 uses King's Pawn/Réti for White and Caro-Kann/Sicilian for Black; Elo 2000/3000 use King's Pawn/Réti/English for White and Caro-Kann/Sicilian/French for Black with deeper book depth. Stockfish receives no automatic Elo policy. A manual locked opening takes precedence, and `No Opening` suppresses automatic policy for the current game.
 
 ## Human Mode
 
@@ -29,8 +31,9 @@
 
 - `ReviewAnalyzer` classifies moves from before/after engine scores and separates missed-win/missed-mate opportunity flags from the mutually exclusive primary label.
 - `AccuracyCalculator` maps evaluations to expected score with a logistic curve and aggregates move-level expected-score retention using a geometric mean. This is a ChessPilot-defined metric, not a claim to reproduce another platform's proprietary accuracy formula.
-- Live recorded moves now persist before/after FEN, move quality, best move, CP loss, expected-score accuracy contribution, and missed-opportunity flags.
-- Review UI shows the actual opening metadata, Human Mode profile, separate White/Black summaries, and partial-analysis coverage.
+- Live recorded moves now persist before/after FEN, move quality, best move, CP loss, expected-score accuracy contribution, missed-opportunity flags, opening identity, variation identity, book-move status, and deviation status.
+- Review UI shows selected/actual opening metadata, opening policy, book-move count, first deviation, per-move BOOK/DEVIATION markers, Human Mode profile, separate White/Black summaries, and partial-analysis coverage.
+- New recording fields are nullable/defaulted so old archives without opening metadata remain readable.
 - Brilliant is intentionally conservative: a forced mate alone is not enough evidence of a brilliant sacrifice. An explicit tactical/material validator is still required before assigning that label.
 - Game Moves history now uses compact paired White/Black move controls, quality-color coding, tap-to-jump navigation, and a subtle selected-move transition.
 
@@ -81,13 +84,8 @@
 
 ## Not implemented by this change
 
-- Opening-session state is currently coordinated by the activity and the existing opening state manager; a dedicated generation-safe `OpeningSessionController` with durable session restoration remains future work.
-- Per-move opening identity/deviation metadata and complete opening-selection
-  UI states are not yet persisted to Review Game.
-- The ON/OFF picker flow has not yet had physical-device/browser-monitor race testing; CI and source-level tests do not prove all live-board timing behavior.
-- Per-move opening identity/deviation metadata and complete opening-selection
-  UI states are not yet persisted to Review Game.
-- The ON/OFF picker flow has not yet had physical-device/browser-monitor race testing; CI and source-level tests do not prove all live-board timing behavior.
+- Opening-session generation is protected in memory, but session state is not restored after process death or archived-game resume.
+- The ON/OFF picker and board-monitor race behavior still require physical-device/browser runtime testing; CI and source-level tests cannot prove every live timing condition.
 - Human Mode target counts are not persisted/restored across process death or
   archived-game resume.
 - Android physical-device testing remains required; CI build/test results alone

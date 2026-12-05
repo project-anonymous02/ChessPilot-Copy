@@ -27,7 +27,19 @@ data class RecordedOpeningMetadata(
     val variation: String? = null,
     val state: String = "NOT_STARTED",
     val lastMatchingPly: Int? = null,
-    val manuallyCancelled: Boolean = false
+    val manuallyCancelled: Boolean = false,
+    val actualOpeningId: String? = null,
+    val openingPolicy: String? = null,
+    val selectionMode: String? = null
+)
+
+data class RecordedOpeningMoveMetadata(
+    val openingId: String? = null,
+    val openingName: String? = null,
+    val variationId: String? = null,
+    val variationName: String? = null,
+    val isBookMove: Boolean = false,
+    val wasDeviation: Boolean = false
 )
 
 data class RecordedMove(
@@ -38,7 +50,8 @@ data class RecordedMove(
     val fenAfter: String,
     val timestampMs: Long,
     val analysis: RecordedAnalysisMetadata? = null,
-    val fenBefore: String = ""
+    val fenBefore: String = "",
+    val opening: RecordedOpeningMoveMetadata? = null
 )
 
 data class RecordedGame(

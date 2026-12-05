@@ -63,3 +63,24 @@ claims, and the candidate estimates are not a substitute for post-move review.
 
 Stockfish mode remains separate: it does not use target weighting, randomized
 candidate substitution, or Human Mode quality quotas.
+
+## Automatic opening policy
+
+When no manual opening is locked, Human Mode can use a catalog-backed automatic
+repertoire. The policy is resolved from stable catalog root IDs and then expanded
+to their actual family paths. It never relies on opening display names.
+
+| Profile | White repertoire | Black repertoire | Maximum book ply |
+|---|---|---|---:|
+| Elo 100 | King's Pawn starter | King's Pawn response | 1 |
+| Elo 1000 | King's Pawn, Réti | Caro-Kann, Sicilian | 8 |
+| Elo 2000 | King's Pawn, Réti, English | Caro-Kann, Sicilian, French | 16 |
+| Elo 3000 | King's Pawn, Réti, English | Caro-Kann, Sicilian, French | 24 |
+| Stockfish | None automatically | None automatically | 0 |
+
+All proposed book moves are looked up by exact current position and validated
+against legal moves. Transpositions are enabled from Elo 1000 upward. When the
+book is complete or no policy line matches, normal Human Mode selection resumes.
+A manual locked opening has precedence; `No Opening` opts out of automatic
+opening policy for the current game. The Opening Picker ON/OFF switch controls
+whether the user is asked to choose among compatible catalog lines.
