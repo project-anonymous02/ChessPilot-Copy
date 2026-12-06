@@ -15,45 +15,70 @@ import java.util.concurrent.TimeUnit
  * when exactly one legal move from the previous FEN produces the observed FEN.
  */
 class GameRecorder(private val store: GameRecordingPersistence) {
-    @Volatile private var persistenceThread: Thread? = null
-    private val persistenceExecutor: ExecutorService = ThreadPoolExecutor(
+    private fun newWorker(name: String): ExecutorService = ThreadPoolExecutor(
         1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(), { task ->
-            Thread({
-                persistenceThread = Thread.currentThread()
-                task.run()
-            }, "ChessPilot-GameRecording").apply { isDaemon = true }
+            Thread(task, name).apply { isDaemon = true }
         }
     ).apply { allowCoreThreadTimeOut(true) }
 
-    /** Runs chesslib validation and the associated durable write away from the UI thread. */
+    // State mutations and chesslib work are serialized separately from archive I/O.
+    private val observationExecutor = newWorker("ChessPilot-GameRecorder")
+    private val persistenceExecutor = newWorker("ChessPilot-GameRecordingIO")
+
+    /** Runs chesslib validation off-main and calls back only after its queued archive writes finish. */
     fun observePositionAsync(
         fen: String,
         startIfMissing: Boolean,
         callback: (RecordedGame?) -> Unit
     ) {
-        persistenceExecutor.execute {
+        observationExecutor.execute {
             val result = runCatching { observePosition(fen, startIfMissing) }.getOrNull()
-            callback(result)
+            persistenceExecutor.execute { callback(result) }
         }
     }
 
     /** Replays terminal-state checks away from the UI thread. */
     fun observeTerminalCandidateAsync(fen: String, callback: (RecordedGame?) -> Unit) {
-        persistenceExecutor.execute {
+        observationExecutor.execute {
             val result = runCatching { observeTerminalCandidate(fen) }.getOrNull()
-            callback(result)
+            persistenceExecutor.execute { callback(result) }
         }
     }
+
+    fun updateLastMoveAnalysisForMoveAsync(
+        gameId: String?,
+        moveUci: String,
+        metadata: RecordedAnalysisMetadata
+    ) {
+        observationExecutor.execute { updateLastMoveAnalysisForMove(gameId, moveUci, metadata) }
+    }
+
+    fun updateLastMoveOpeningMetadataForMoveAsync(
+        gameId: String,
+        moveUci: String,
+        metadata: RecordedOpeningMoveMetadata
+    ) {
+        observationExecutor.execute { updateLastMoveOpeningMetadataForMove(gameId, moveUci, metadata) }
+    }
+
+    fun updateGameMetadataAsync(
+        gameId: String,
+        humanModeElo: String?,
+        opening: RecordedOpeningMetadata?
+    ) {
+        observationExecutor.execute { updateGameMetadata(gameId, humanModeElo, opening) }
+    }
     private val initialLoad = runCatching { store.load() }
-    private var storageFailure: Throwable? = initialLoad.exceptionOrNull()
-    private var games = initialLoad.getOrDefault(emptyList()).sortedByDescending { it.createdAtMs }
-    @Synchronized fun storageError(): String? = storageFailure?.message
+    @Volatile private var storageFailure: Throwable? = initialLoad.exceptionOrNull()
+    @Volatile private var games: List<RecordedGame> =
+        initialLoad.getOrDefault(emptyList()).sortedByDescending { it.createdAtMs }
+    fun storageError(): String? = storageFailure?.message
     private var terminalFen = ""
     private var terminalSinceMs = 0L
     private var terminalSamples = 0
 
-    @Synchronized
-    fun games(): List<RecordedGame> = games.toList()
+    // Immutable list snapshots are published through a volatile reference; UI reads never wait for chesslib or disk I/O.
+    fun games(): List<RecordedGame> = games
 
     @Synchronized
     fun observePosition(fen: String, startIfMissing: Boolean): RecordedGame? {
@@ -231,15 +256,30 @@ class GameRecorder(private val store: GameRecordingPersistence) {
     }
 
     fun delete(gameId: String) {
-        persistenceExecutor.execute {
-            synchronized(this) {
-                if (storageFailure != null) return@synchronized
+        observationExecutor.execute {
+            if (storageFailure != null) return@execute
+            val finished = java.util.concurrent.CountDownLatch(1)
+            var deleted = false
+            persistenceExecutor.execute {
                 try {
-                    store.delete(gameId)
-                    games = games.filterNot { it.id == gameId }
+                    if (storageFailure == null) {
+                        store.delete(gameId)
+                        deleted = true
+                    }
                 } catch (error: Throwable) {
                     storageFailure = error
+                } finally {
+                    finished.countDown()
                 }
+            }
+            try {
+                finished.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return@execute
+            }
+            if (deleted) synchronized(this) {
+                games = games.filterNot { it.id == gameId }
             }
         }
     }
@@ -249,14 +289,10 @@ class GameRecorder(private val store: GameRecordingPersistence) {
     }.getOrNull()
 
     private fun persist(vararg changedGames: RecordedGame) {
-        // The async observation methods already run on this serial executor.
-        // Persist there directly so their callbacks only fire after durable writes.
-        if (Thread.currentThread() === persistenceThread) {
-            persistOnWorker(changedGames.toList())
-            return
-        }
+        // Snapshot immutable records while holding the state lock, then release it before any disk operation.
+        if (storageFailure != null) return
         val immutableSnapshot = changedGames.toList()
-        persistenceExecutor.execute { synchronized(this) { persistOnWorker(immutableSnapshot) } }
+        persistenceExecutor.execute { persistOnWorker(immutableSnapshot) }
     }
 
     private fun persistOnWorker(changedGames: List<RecordedGame>) {

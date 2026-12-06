@@ -47,7 +47,38 @@ class GameRecorderAsyncTest {
         assertEquals(second?.id, store.load().singleOrNull()?.id)
     }
 
-    private class InMemoryRecordingStore : GameRecordingPersistence {
+
+    @Test
+    fun snapshotReadsDoNotWaitForSlowArchiveWrites() {
+        val writeStarted = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val store = InMemoryRecordingStore(writeStarted, releaseWrite)
+        val recorder = GameRecorder(store)
+        val callbackDone = CountDownLatch(1)
+
+        recorder.observePositionAsync(START_FEN, startIfMissing = true) { callbackDone.countDown() }
+        assertTrue("archive write did not start", writeStarted.await(5, TimeUnit.SECONDS))
+
+        val snapshotDone = CountDownLatch(1)
+        var snapshot: List<RecordedGame>? = null
+        Thread {
+            snapshot = recorder.games()
+            snapshotDone.countDown()
+        }.apply { isDaemon = true }.start()
+
+        try {
+            assertTrue("UI-facing snapshot waited for archive I/O", snapshotDone.await(1, TimeUnit.SECONDS))
+            assertNotNull(snapshot?.singleOrNull())
+        } finally {
+            releaseWrite.countDown()
+        }
+        assertTrue("recording callback did not follow durable write", callbackDone.await(5, TimeUnit.SECONDS))
+    }
+
+    private class InMemoryRecordingStore(
+        private val writeStarted: CountDownLatch? = null,
+        private val releaseWrite: CountDownLatch? = null
+    ) : GameRecordingPersistence {
         private val records = mutableListOf<RecordedGame>()
         @Volatile var lastWriteThread: Thread? = null
             private set
@@ -58,6 +89,8 @@ class GameRecorderAsyncTest {
         @Synchronized
         override fun upsert(game: RecordedGame) {
             lastWriteThread = Thread.currentThread()
+            writeStarted?.countDown()
+            if (releaseWrite != null) check(releaseWrite.await(5, TimeUnit.SECONDS))
             records.removeAll { it.id == game.id }
             records.add(game)
         }
