@@ -25,7 +25,7 @@ class GameRecorder(private val store: GameRecordingPersistence) {
     private val observationExecutor = newWorker("ChessPilot-GameRecorder")
     private val persistenceExecutor = newWorker("ChessPilot-GameRecordingIO")
 
-    /** Runs chesslib validation off-main and calls back only after its queued archive writes finish. */
+    /** Runs chesslib validation off-main; archive I/O proceeds independently of the live analysis callback. */
     fun observePositionAsync(
         fen: String,
         startIfMissing: Boolean,
@@ -33,7 +33,7 @@ class GameRecorder(private val store: GameRecordingPersistence) {
     ) {
         observationExecutor.execute {
             val result = runCatching { observePosition(fen, startIfMissing) }.getOrNull()
-            persistenceExecutor.execute { callback(result) }
+            callback(result)
         }
     }
 
@@ -41,7 +41,7 @@ class GameRecorder(private val store: GameRecordingPersistence) {
     fun observeTerminalCandidateAsync(fen: String, callback: (RecordedGame?) -> Unit) {
         observationExecutor.execute {
             val result = runCatching { observeTerminalCandidate(fen) }.getOrNull()
-            persistenceExecutor.execute { callback(result) }
+            callback(result)
         }
     }
 
