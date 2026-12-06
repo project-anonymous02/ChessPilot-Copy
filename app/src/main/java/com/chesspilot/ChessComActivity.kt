@@ -688,7 +688,7 @@ if (moveBeforeFen != null && moveBeforeUci != null) {
                 MaterialSacrificeValidator.isValidated(moveBeforeFen, moveBeforeUci, beforeAnalysis, result.analysis)
         ))).results.firstOrNull()
     }
-    gameRecorder.updateLastMoveAnalysisForMove(
+    gameRecorder.updateLastMoveAnalysisForMoveAsync(
         gameId = activeLiveGame?.id,
         moveUci = moveBeforeUci,
         metadata = RecordedAnalysisMetadata(
@@ -1193,7 +1193,7 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
         selectionMode = selectionMode
     )
     if (gameId != null) {
-        gameRecorder.updateGameMetadata(
+        gameRecorder.updateGameMetadataAsync(
             gameId,
             humanModeElo = if (humanModeEnabled) humanEloProfile.label else "Stockfish",
             opening = metadata
@@ -1237,7 +1237,7 @@ private fun syncRecordedOpeningMoveMetadata(
             previousMoves = game.moves.dropLast(1)
         )
     )
-    gameRecorder.updateLastMoveOpeningMetadataForMove(gameId, move.uci, metadata)
+    gameRecorder.updateLastMoveOpeningMetadataForMoveAsync(gameId, move.uci, metadata)
 }
 
 private fun statusOrDeferOpeningError(message: String) {
