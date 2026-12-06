@@ -6,7 +6,9 @@ import com.github.bhlangonijr.chesslib.move.Move
 import com.github.bhlangonijr.chesslib.move.MoveList
 import java.util.UUID
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Records only confirmed position transitions. A transition is accepted only
@@ -14,12 +16,14 @@ import java.util.concurrent.Executors
  */
 class GameRecorder(private val store: GameRecordingPersistence) {
     @Volatile private var persistenceThread: Thread? = null
-    private val persistenceExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread({
-            persistenceThread = Thread.currentThread()
-            task.run()
-        }, "ChessPilot-GameRecording").apply { isDaemon = true }
-    }
+    private val persistenceExecutor: ExecutorService = ThreadPoolExecutor(
+        1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(), { task ->
+            Thread({
+                persistenceThread = Thread.currentThread()
+                task.run()
+            }, "ChessPilot-GameRecording").apply { isDaemon = true }
+        }
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /** Runs chesslib validation and the associated durable write away from the UI thread. */
     fun observePositionAsync(
