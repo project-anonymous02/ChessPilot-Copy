@@ -23,8 +23,15 @@ object GameArchiveIntegrity {
             ?: throw IOException("Move record ke-$index tidak memiliki $field")
 }
 
+/** Storage contract so recorder execution can be tested independently from Android files. */
+interface GameRecordingPersistence {
+    fun load(): List<RecordedGame>
+    fun upsert(game: RecordedGame)
+    fun delete(gameId: String)
+}
+
 /** Atomic, app-private persistence for active and completed recordings. */
-class GameRecordingStore(context: Context) {
+class GameRecordingStore(context: Context) : GameRecordingPersistence {
     private val archiveFile = File(context.filesDir, "chesspilot_recorded_games.json")
     private val atomicFile = AtomicFile(archiveFile)
 
@@ -34,7 +41,7 @@ class GameRecordingStore(context: Context) {
      * because a subsequent upsert would overwrite recoverable history.
      */
     @Synchronized
-    fun load(): List<RecordedGame> {
+    override fun load(): List<RecordedGame> {
         return try {
             atomicFile.openRead().bufferedReader().use { reader ->
                 val raw = reader.readText()
@@ -84,13 +91,13 @@ class GameRecordingStore(context: Context) {
     }
 
     @Synchronized
-    fun upsert(game: RecordedGame) {
+    override fun upsert(game: RecordedGame) {
         val current = load().filterNot { it.id == game.id }
         save(listOf(game) + current)
     }
 
     @Synchronized
-    fun delete(gameId: String) = save(load().filterNot { it.id == gameId })
+    override fun delete(gameId: String) = save(load().filterNot { it.id == gameId })
 
     @Synchronized
     fun updateMoveAnalysis(gameId: String, ply: Int, metadata: RecordedAnalysisMetadata): Boolean {
