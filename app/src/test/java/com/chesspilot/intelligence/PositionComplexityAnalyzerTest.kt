@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 import com.chesspilot.engine.EngineScore
+import com.chesspilot.chess.ChessRulesValidator
+import com.chesspilot.chess.ChessRulesResult
 
 class PositionComplexityAnalyzerTest {
     private val opening = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -36,6 +38,15 @@ class PositionComplexityAnalyzerTest {
         )
         assertNotNull(result)
         assertEquals(0, result?.multiPvSpreadCp)
+    }
+
+    @Test fun precomputedLegalMoveSnapshotPreservesComplexityResult() {
+        val snapshot = (ChessRulesValidator.inspect(opening) as? ChessRulesResult.Valid)?.snapshot
+        assertNotNull(snapshot)
+        assertEquals(
+            PositionComplexityAnalyzer().analyze(opening),
+            PositionComplexityAnalyzer().analyze(opening, rulesSnapshot = snapshot)
+        )
     }
 
     @Test fun invalidFenReturnsNull() {

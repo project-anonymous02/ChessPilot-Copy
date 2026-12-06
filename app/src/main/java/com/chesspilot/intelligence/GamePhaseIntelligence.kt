@@ -2,6 +2,7 @@ package com.chesspilot.intelligence
 
 import com.chesspilot.chess.ChessRulesResult
 import com.chesspilot.chess.ChessRulesValidator
+import com.chesspilot.chess.ChessRulesSnapshot
 import com.chesspilot.chess.FenParseResult
 import com.chesspilot.chess.FenParser
 
@@ -52,9 +53,11 @@ class GamePhaseIntelligence(
     }
 
     @Synchronized
-    fun detect(fen: String): GamePhaseSnapshot? {
+    fun detect(fen: String, rulesSnapshot: ChessRulesSnapshot? = null): GamePhaseSnapshot? {
         val parsed = (FenParser.parse(fen) as? FenParseResult.Valid)?.position ?: return null
-        val rules = (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)?.snapshot ?: return null
+        val rules = rulesSnapshot
+            ?: (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)?.snapshot
+            ?: return null
         val pieces = parsed.squares.mapIndexedNotNull { index, piece -> piece?.let { index to it } }
         val nonKings = pieces.filter { it.second.lowercaseChar() != 'k' }
         val queens = pieces.count { it.second.lowercaseChar() == 'q' }
