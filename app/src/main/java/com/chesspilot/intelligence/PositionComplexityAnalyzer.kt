@@ -2,6 +2,7 @@ package com.chesspilot.intelligence
 
 import com.chesspilot.chess.ChessRulesResult
 import com.chesspilot.chess.ChessRulesValidator
+import com.chesspilot.chess.ChessRulesSnapshot
 import com.chesspilot.chess.FenParseResult
 import com.chesspilot.chess.FenParser
 import com.chesspilot.engine.EngineScore
@@ -35,10 +36,16 @@ data class ComplexitySnapshot(
 
 /** Deterministic heuristic. Engine-derived signals are optional and explicitly represented. */
 class PositionComplexityAnalyzer {
-    fun analyze(fen: String, signals: ComplexitySignals = ComplexitySignals()): ComplexitySnapshot? {
+    fun analyze(
+        fen: String,
+        signals: ComplexitySignals = ComplexitySignals(),
+        rulesSnapshot: ChessRulesSnapshot? = null
+    ): ComplexitySnapshot? {
         val position = (FenParser.parse(fen) as? FenParseResult.Valid)?.position ?: return null
-        val legalMoves = (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)
-            ?.snapshot?.legalMovesUci?.size ?: return null
+        val rules = rulesSnapshot
+            ?: (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)?.snapshot
+            ?: return null
+        val legalMoves = rules.legalMovesUci.size
         val whiteMaterial = position.squares.filterNotNull().filter { it.isUpperCase() }
             .sumOf(::pieceValue)
         val blackMaterial = position.squares.filterNotNull().filter { it.isLowerCase() }

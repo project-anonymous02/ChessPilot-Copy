@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.chesspilot.chess.ChessRulesValidator
+import com.chesspilot.chess.ChessRulesResult
 
 class GamePhaseIntelligenceTest {
     private val start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -30,6 +32,14 @@ class GamePhaseIntelligenceTest {
         assertEquals(GamePhase3.PERTENGAHAN_AKHIR_GAME, GamePhaseIntelligence().detect(midEnd)?.phase)
         assertEquals(GamePhase3.WELL_GAME, GamePhaseIntelligence().detect(well)?.phase)
         assertEquals(GamePhase3.END_GAME, GamePhaseIntelligence().detect(end)?.phase)
+    }
+
+    @Test fun precomputedLegalMoveSnapshotPreservesPhaseResult() {
+        val snapshot = (ChessRulesValidator.inspect(start) as? ChessRulesResult.Valid)?.snapshot
+        assertNotNull(snapshot)
+        val direct = GamePhaseIntelligence().detect(start)
+        val reused = GamePhaseIntelligence().detect(start, snapshot)
+        assertEquals(direct, reused)
     }
 
     @Test fun invalidFenDoesNotCreatePhase() {
