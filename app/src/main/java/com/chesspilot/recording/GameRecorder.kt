@@ -5,12 +5,41 @@ import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.move.Move
 import com.github.bhlangonijr.chesslib.move.MoveList
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Records only confirmed position transitions. A transition is accepted only
  * when exactly one legal move from the previous FEN produces the observed FEN.
  */
-class GameRecorder(private val store: GameRecordingStore) {
+class GameRecorder(private val store: GameRecordingPersistence) {
+    @Volatile private var persistenceThread: Thread? = null
+    private val persistenceExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            persistenceThread = Thread.currentThread()
+            task.run()
+        }, "ChessPilot-GameRecording").apply { isDaemon = true }
+    }
+
+    /** Runs chesslib validation and the associated durable write away from the UI thread. */
+    fun observePositionAsync(
+        fen: String,
+        startIfMissing: Boolean,
+        callback: (RecordedGame?) -> Unit
+    ) {
+        persistenceExecutor.execute {
+            val result = runCatching { observePosition(fen, startIfMissing) }.getOrNull()
+            callback(result)
+        }
+    }
+
+    /** Replays terminal-state checks away from the UI thread. */
+    fun observeTerminalCandidateAsync(fen: String, callback: (RecordedGame?) -> Unit) {
+        persistenceExecutor.execute {
+            val result = runCatching { observeTerminalCandidate(fen) }.getOrNull()
+            callback(result)
+        }
+    }
     private val initialLoad = runCatching { store.load() }
     private var storageFailure: Throwable? = initialLoad.exceptionOrNull()
     private var games = initialLoad.getOrDefault(emptyList()).sortedByDescending { it.createdAtMs }
@@ -197,14 +226,17 @@ class GameRecorder(private val store: GameRecordingStore) {
         return storageFailure == null
     }
 
-    @Synchronized
     fun delete(gameId: String) {
-        if (storageFailure != null) return
-        try {
-            store.delete(gameId)
-            games = games.filterNot { it.id == gameId }
-        } catch (error: Throwable) {
-            storageFailure = error
+        persistenceExecutor.execute {
+            synchronized(this) {
+                if (storageFailure != null) return@synchronized
+                try {
+                    store.delete(gameId)
+                    games = games.filterNot { it.id == gameId }
+                } catch (error: Throwable) {
+                    storageFailure = error
+                }
+            }
         }
     }
 
@@ -213,6 +245,17 @@ class GameRecorder(private val store: GameRecordingStore) {
     }.getOrNull()
 
     private fun persist(vararg changedGames: RecordedGame) {
+        // The async observation methods already run on this serial executor.
+        // Persist there directly so their callbacks only fire after durable writes.
+        if (Thread.currentThread() === persistenceThread) {
+            persistOnWorker(changedGames.toList())
+            return
+        }
+        val immutableSnapshot = changedGames.toList()
+        persistenceExecutor.execute { synchronized(this) { persistOnWorker(immutableSnapshot) } }
+    }
+
+    private fun persistOnWorker(changedGames: List<RecordedGame>) {
         // Never write after an unreadable archive was detected at startup.
         if (storageFailure != null) return
         try {
