@@ -72,6 +72,8 @@ private lateinit var webView: WebView
 private lateinit var status: TextView
 private lateinit var engine: StockfishEngine
 private lateinit var gameRecorder: GameRecorder
+private var pendingRecorderBoardPayload: String? = null
+private var boardRecordingGeneration = 0L
 private lateinit var autoMoveButton: Button
 private lateinit var sideSpinner: Spinner
 private lateinit var timeBudgetSpinner: Spinner
@@ -143,7 +145,20 @@ private val bridgeToken = java.util.UUID.randomUUID().toString()
 override fun onCreate(savedInstanceState: Bundle?) {
 super.onCreate(savedInstanceState)
 engine = StockfishEngine(this)
-gameRecorder = GameRecorder(GameRecordingStore(this))
+Thread({
+    val recorder = GameRecorder(GameRecordingStore(applicationContext))
+    runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        gameRecorder = recorder
+        recorder.storageError()?.let { error ->
+            if (::status.isInitialized) status.text = "Review Game read-only • arsip gagal dibaca: $error"
+        }
+        pendingRecorderBoardPayload?.also {
+            pendingRecorderBoardPayload = null
+            handleBoardState(it)
+        }
+    }
+}, "ChessPilot-RecordingInit").apply { isDaemon = true }.start()
 val prefs = getSharedPreferences("chesspilot_preferences", MODE_PRIVATE)
 openingPickerEnabled = prefs.getBoolean("opening_picker_enabled", false)
 openingRepository = OpeningRepository(this)
@@ -242,8 +257,10 @@ setTextColor(Color.rgb(190, 205, 218))
 setPadding(dp(4), dp(8), dp(4), dp(8))
 }
 content.addView(status)
-gameRecorder.storageError()?.let { error ->
-    status.text = "Review Game read-only • arsip gagal dibaca, penulisan diblokir: $error"
+if (::gameRecorder.isInitialized) {
+    gameRecorder.storageError()?.let { error ->
+        status.text = "Review Game read-only • arsip gagal dibaca, penulisan diblokir: $error"
+    }
 }
 content.addView(TextView(this).apply {
 text = "PERINGATAN: Gunakan analisis dan automasi hanya pada latihan, bot, atau posisi yang memang diizinkan. Bantuan engine saat pertandingan melawan manusia dapat melanggar aturan Fair Play Chess.com dan berisiko menyebabkan sanksi akun. Event playback dapat menahan langkah sementara; gunakan hanya pada latihan atau permainan yang diizinkan."
@@ -383,8 +400,15 @@ fun onGameStateCandidate(fen: String, metadataComplete: Boolean, token: String) 
 if (token != bridgeToken || !metadataComplete || fen.length > 256) return
 runOnUiThread {
 if (!isFinishing && !isDestroyed) {
-val completed = gameRecorder.observeTerminalCandidate(fen)
-if (completed != null) status.text = "Review Game tersimpan • ${completed.result} • ${completed.terminationReason}"
+if (::gameRecorder.isInitialized) {
+    gameRecorder.observeTerminalCandidateAsync(fen) { completed ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && completed != null) {
+                status.text = "Review Game tersimpan • ${completed.result} • ${completed.terminationReason}"
+            }
+        }
+    }
+}
 }
 }
 }
@@ -397,38 +421,62 @@ if (!isFinishing && !isDestroyed) status.text = message
 }
 }
 private fun handleBoardState(payload: String) {
-val data = runCatching { JSONObject(payload) }.getOrNull() ?: return
-val fen = data.optString("fen").trim()
-val source = data.optString("source", "DOM")
-val previousObservedFen = latestBoardFen
-val metadataComplete = data.optBoolean("metadataComplete", true)
-if (fen.isBlank()) return
-if (pendingEventFen != null && pendingEventFen != fen) cancelEventPlayback()
-if (pendingEventFen == fen && eventPlaybackManager.snapshot().activeEventId != null) {
-    updateBudgetStatus()
-    return
-}
-if (pendingAutoMoveFen != null && pendingAutoMoveFen != fen) {
-cancelPendingAutoMove()
-}
-latestBoardFen = fen
-latestBoardPayload = payload
-val recorded = if (metadataComplete) gameRecorder.observePosition(fen, startIfMissing = autoMoveEnabled) else null
-if (recorded != null && recorded.moves.isNotEmpty()) {
-status.text = "Review Game • ${recorded.moves.size} ply tersimpan"
-val lastRecordedMove = recorded.moves.lastOrNull()
-if (previousObservedFen != null && previousObservedFen != fen && lastRecordedMove != null && lastRecordedMove.fenAfter == fen) {
-    val verifiedTransition = com.chesspilot.recording.RecordedMoveResolver.resolve(previousObservedFen, fen)
-    if (verifiedTransition != null && verifiedTransition.first.equals(lastRecordedMove.uci, true)) {
-        pendingPlayedMoveBeforeFen = previousObservedFen
-        pendingPlayedMoveUci = lastRecordedMove.uci
+    val data = runCatching { JSONObject(payload) }.getOrNull() ?: return
+    val fen = data.optString("fen").trim()
+    val metadataComplete = data.optBoolean("metadataComplete", true)
+    if (fen.isBlank()) return
+    if (pendingEventFen != null && pendingEventFen != fen) cancelEventPlayback()
+    if (pendingEventFen == fen && eventPlaybackManager.snapshot().activeEventId != null) {
+        updateBudgetStatus()
+        return
+    }
+    if (pendingAutoMoveFen != null && pendingAutoMoveFen != fen) cancelPendingAutoMove()
+    if (!::gameRecorder.isInitialized) {
+        pendingRecorderBoardPayload = payload
+        return
+    }
+
+    val previousObservedFen = latestBoardFen
+    latestBoardFen = fen
+    latestBoardPayload = payload
+    val requestGeneration = ++boardRecordingGeneration
+    if (metadataComplete) {
+        gameRecorder.observePositionAsync(fen, startIfMissing = autoMoveEnabled) { recorded ->
+            runOnUiThread {
+                if (requestGeneration != boardRecordingGeneration || isFinishing || isDestroyed) return@runOnUiThread
+                processBoardState(payload, previousObservedFen, recorded)
+            }
+        }
+    } else {
+        processBoardState(payload, previousObservedFen, null)
     }
 }
-}
-if (metadataComplete && openingCatalogReady) {
-    val gamePly = recorded?.moves?.size ?: fenToPly(fen)
-    syncOpeningMetadata(fen, gamePly, recorded?.id)
-}
+
+private fun processBoardState(
+    payload: String,
+    previousObservedFen: String?,
+    recorded: com.chesspilot.recording.RecordedGame?
+) {
+    val data = runCatching { JSONObject(payload) }.getOrNull() ?: return
+    val fen = data.optString("fen").trim()
+    val source = data.optString("source", "DOM")
+    val metadataComplete = data.optBoolean("metadataComplete", true)
+    if (fen.isBlank()) return
+    if (recorded != null && recorded.moves.isNotEmpty()) {
+        status.text = "Review Game • ${recorded.moves.size} ply tersimpan"
+        val lastRecordedMove = recorded.moves.lastOrNull()
+        if (previousObservedFen != null && previousObservedFen != fen &&
+            lastRecordedMove != null && lastRecordedMove.fenAfter == fen &&
+            lastRecordedMove.fenBefore == previousObservedFen
+        ) {
+            pendingPlayedMoveBeforeFen = previousObservedFen
+            pendingPlayedMoveUci = lastRecordedMove.uci
+        }
+    }
+    if (metadataComplete && openingCatalogReady) {
+        val gamePly = recorded?.moves?.size ?: fenToPly(fen)
+        syncOpeningMetadata(fen, gamePly, recorded?.id)
+    }
 val fallbackKey = fen + if (metadataComplete) "|complete" else "|incomplete"
 val positionKey = data.optString("key").ifBlank { fallbackKey }
 if (positionKey == pendingPositionKey ||
@@ -449,7 +497,7 @@ status.text = if (metadataComplete) {
 val shouldEngineMoveNow = autoMoveEnabled && AutoMoveTurnDetector.shouldEngineMove(fen, selectedSide)
 val useHumanProfile = shouldEngineMoveNow && humanModeEnabled &&
 humanEloProfile != HumanEloProfile.STOCKFISH
-val activeLiveGame = gameRecorder.games().firstOrNull {
+val activeLiveGame = recordedGamesSnapshot().firstOrNull {
     it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
         it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
 }
@@ -1085,7 +1133,10 @@ private fun fenToPly(fen: String): Int {
     return ((fullmove - 1) * 2 + if (blackToMove) 1 else 0).coerceAtLeast(0)
 }
 
-private fun currentOpeningSessionKey(): String = gameRecorder.games().firstOrNull {
+private fun recordedGamesSnapshot(): List<com.chesspilot.recording.RecordedGame> =
+    if (::gameRecorder.isInitialized) gameRecorder.games() else emptyList()
+
+private fun currentOpeningSessionKey(): String = recordedGamesSnapshot().firstOrNull {
     it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
         it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
 }?.id ?: intelligenceGameId
@@ -1098,7 +1149,7 @@ private fun syncOpeningMetadata(fen: String, gamePly: Int, gameId: String?) {
     val actual = actualNow ?: lastActualOpeningMatch
     val selected = progress.selected
     openingSessionController.reflectOpeningState(currentOpeningSessionKey(), fen, progress.state)
-    val previousOpening = gameId?.let { id -> gameRecorder.games().firstOrNull { it.id == id }?.opening }
+    val previousOpening = gameId?.let { id -> recordedGamesSnapshot().firstOrNull { it.id == id }?.opening }
     syncRecordedOpeningMoveMetadata(gameId, progress)
     val policyColor = when (selectedSide) {
         AutoMoveSide.WHITE -> OpeningPlayerColor.WHITE
@@ -1156,7 +1207,7 @@ private fun syncRecordedOpeningMoveMetadata(
     progress: com.chesspilot.opening.OpeningProgress
 ) {
     if (gameId.isNullOrBlank() || !openingCatalogReady) return
-    val game = gameRecorder.games().firstOrNull { it.id == gameId } ?: return
+    val game = recordedGamesSnapshot().firstOrNull { it.id == gameId } ?: return
     val move = game.moves.lastOrNull() ?: return
     if (move.fenBefore.isBlank() || move.uci.isBlank()) return
     val selected = progress.selected
@@ -1495,7 +1546,7 @@ private fun showOpeningPicker(prefs: android.content.SharedPreferences, supplied
                 return@setOnClickListener
             }
             openingSessionController.cancel(currentOpeningSessionKey(), currentFen)
-            openingPickerSuppressedSessionId = gameRecorder.games().firstOrNull {
+            openingPickerSuppressedSessionId = recordedGamesSnapshot().firstOrNull {
                 it.source == com.chesspilot.recording.RecordedGame.SOURCE_LIVE &&
                     it.recordingStatus == com.chesspilot.recording.RecordedGame.STATUS_RECORDING
             }?.id ?: intelligenceGameId
