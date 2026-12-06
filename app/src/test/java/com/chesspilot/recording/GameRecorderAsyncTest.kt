@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.LinkedBlockingQueue
 
 class GameRecorderAsyncTest {
     @Test
@@ -28,6 +29,7 @@ class GameRecorderAsyncTest {
         assertTrue("initial recording did not finish", firstDone.await(5, TimeUnit.SECONDS))
         assertNotNull(first)
         assertNotSame("recording callback ran on caller thread", callerThread, firstCallbackThread)
+        assertNotNull("initial archive write did not complete", store.awaitWrite())
         assertNotSame("archive write ran on caller thread", callerThread, store.lastWriteThread)
 
         val board = Board().apply {
@@ -42,6 +44,7 @@ class GameRecorderAsyncTest {
         }
 
         assertTrue("move recording did not finish", secondDone.await(5, TimeUnit.SECONDS))
+        assertNotNull("move archive write did not complete", store.awaitWrite())
         assertEquals(1, second?.moves?.size)
         assertEquals("e2e4", second?.moves?.single()?.uci)
         assertEquals(second?.id, store.load().singleOrNull()?.id)
@@ -67,12 +70,13 @@ class GameRecorderAsyncTest {
         }.apply { isDaemon = true }.start()
 
         try {
+            assertTrue("recording callback waited for archive I/O", callbackDone.await(1, TimeUnit.SECONDS))
             assertTrue("UI-facing snapshot waited for archive I/O", snapshotDone.await(1, TimeUnit.SECONDS))
             assertNotNull(snapshot?.singleOrNull())
         } finally {
             releaseWrite.countDown()
         }
-        assertTrue("recording callback did not follow durable write", callbackDone.await(5, TimeUnit.SECONDS))
+        assertNotNull("slow archive write did not finish", store.awaitWrite())
     }
 
     private class InMemoryRecordingStore(
@@ -80,6 +84,9 @@ class GameRecorderAsyncTest {
         private val releaseWrite: CountDownLatch? = null
     ) : GameRecordingPersistence {
         private val records = mutableListOf<RecordedGame>()
+        private val completedWrites = LinkedBlockingQueue<RecordedGame>()
+
+        fun awaitWrite(): RecordedGame? = completedWrites.poll(5, TimeUnit.SECONDS)
         @Volatile var lastWriteThread: Thread? = null
             private set
 
@@ -93,6 +100,7 @@ class GameRecorderAsyncTest {
             if (releaseWrite != null) check(releaseWrite.await(5, TimeUnit.SECONDS))
             records.removeAll { it.id == game.id }
             records.add(game)
+            completedWrites.offer(game)
         }
 
         @Synchronized
