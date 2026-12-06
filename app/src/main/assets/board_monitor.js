@@ -118,14 +118,38 @@
 
   let autoMoveEnabled = false;
   let autoMoveInProgress = false;
+  let autoMoveOperationGeneration = 0;
+  const autoMoveTimeouts = new Set();
   let selectedSide = 'white';
+
+  function clearAutoMoveTimeouts() {
+    for (const timeoutId of autoMoveTimeouts) clearTimeout(timeoutId);
+    autoMoveTimeouts.clear();
+  }
+
+  function cancelAutoMoveOperation() {
+    autoMoveOperationGeneration++;
+    clearAutoMoveTimeouts();
+    autoMoveInProgress = false;
+  }
+
+  function scheduleAutoMoveTimeout(operationId, delayMs, callback) {
+    const timeoutId = setTimeout(() => {
+      autoMoveTimeouts.delete(timeoutId);
+      if (operationId !== autoMoveOperationGeneration || !autoMoveEnabled) return;
+      callback();
+    }, delayMs);
+    autoMoveTimeouts.add(timeoutId);
+    return timeoutId;
+  }
+
   window.ChessPilotAutomation = {
     setSide(value) {
       selectedSide = value === 'white' || value === 'black' || value === 'ignore' ? value : 'white';
     },
     setEnabled(value) {
       autoMoveEnabled = !!value;
-      if (!autoMoveEnabled) autoMoveInProgress = false;
+      if (!autoMoveEnabled) cancelAutoMoveOperation();
     },
     play(expectedFen, from, to, promotion) {
       if (!autoMoveEnabled || autoMoveInProgress) return;
@@ -191,8 +215,12 @@
         endTarget.dispatchEvent(mouseEvent('click', end, 0));
       };
       autoMoveInProgress = true;
+      const operationId = ++autoMoveOperationGeneration;
       const finish = (success) => {
+        if (operationId !== autoMoveOperationGeneration) return;
+        clearAutoMoveTimeouts();
         autoMoveInProgress = false;
+        autoMoveOperationGeneration++;
         if (success) {
           if (window.ChessPilotOverlay) window.ChessPilotOverlay.clear();
           notify('Auto Move berhasil • ' + from + ' → ' + to);
@@ -200,21 +228,35 @@
           notify('Auto Move gagal: papan tidak menerima input otomatis; langkah belum terkonfirmasi.');
         }
       };
-      sendPointer();
+      try {
+        sendPointer();
+      } catch (_) {
+        finish(false);
+        return;
+      }
       // Pointer dispatch is synchronous. Give the board one short render window
-      // before trying the compatibility mouse path; the previous 350 ms wait
-      // dominated perceived Fast Mode latency whenever pointer events were ignored.
-      setTimeout(() => {
-        if (!autoMoveEnabled) { autoMoveInProgress = false; return; }
-        const afterPointer = stateFor(boardElement());
+      // before trying the compatibility mouse path. Each timeout belongs to this
+      // operation and is invalidated when Auto Move is disabled or superseded.
+      scheduleAutoMoveTimeout(operationId, 100, () => {
+        const currentBoard = boardElement();
+        if (!currentBoard || currentBoard !== board) { finish(false); return; }
+        let afterPointer = null;
+        try { afterPointer = stateFor(currentBoard); } catch (_) { finish(false); return; }
         if (afterPointer && afterPointer.fen !== expectedFen) { finish(true); return; }
-        sendMouse();
-        setTimeout(() => {
-          if (!autoMoveEnabled) { autoMoveInProgress = false; return; }
-          const afterMouse = stateFor(boardElement());
+        try {
+          sendMouse();
+        } catch (_) {
+          finish(false);
+          return;
+        }
+        scheduleAutoMoveTimeout(operationId, 200, () => {
+          const finalBoard = boardElement();
+          if (!finalBoard || finalBoard !== board) { finish(false); return; }
+          let afterMouse = null;
+          try { afterMouse = stateFor(finalBoard); } catch (_) { finish(false); return; }
           finish(!!afterMouse && afterMouse.fen !== expectedFen);
-        }, 200);
-      }, 100);
+        });
+      });
     }
   };
 
@@ -310,6 +352,10 @@
     if(board.shadowRoot) boardObserver.observe(board.shadowRoot,options);
     return true;
   }
+  // Attach the observer immediately when the board is already present. The
+  // periodic scan remains as a recovery path for SPA navigation/replacement.
+  const initialBoard = boardElement();
+  bindBoard(initialBoard);
   setInterval(()=>{
     const board=boardElement();
     const boardChanged=bindBoard(board);
@@ -318,6 +364,6 @@
   },1000);
   window.addEventListener('resize',redraw,{passive:true});
   window.addEventListener('scroll',redraw,{passive:true});
-  scan();
+  scan(initialBoard);
   notify('Chess.com • DOM monitor aktif');
 })();

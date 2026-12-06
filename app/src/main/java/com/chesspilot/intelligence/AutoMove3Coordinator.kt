@@ -1,6 +1,9 @@
 package com.chesspilot.intelligence
 
 import com.chesspilot.automation.human.HumanEloProfile
+import com.chesspilot.chess.ChessRulesResult
+import com.chesspilot.chess.ChessRulesSnapshot
+import com.chesspilot.chess.ChessRulesValidator
 import com.chesspilot.automation.human.HumanModeSessionTracker
 import com.chesspilot.automation.human.HumanModeSessionSnapshot
 import com.chesspilot.engine.EngineAnalysis
@@ -46,6 +49,7 @@ class AutoMove3Coordinator(
     private var lastAnalyzedComplexity: ComplexitySnapshot? = null
     private var lastAllocatedFen: String? = null
     private var lastAllocatedPhase: GamePhaseSnapshot? = null
+    private var lastAllocatedRules: ChessRulesSnapshot? = null
     private var lastAllocatedBudgetMs: Long? = null
     private var pendingSearchBudgetMs: Long? = null
     private var latestComplexitySignals = ComplexitySignals()
@@ -55,13 +59,15 @@ class AutoMove3Coordinator(
     @Synchronized
     fun allocate(fen: String, remainingGlobalBudgetMs: Long, estimatedRemainingPlies: Int): SearchBudgetAllocation? {
         lastAllocatedBudgetMs = null
-        val phase = phases.detect(fen) ?: return null
-        val complexity = complexityAnalyzer.analyze(fen, latestComplexitySignals) ?: return null
+        val rules = (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)?.snapshot ?: return null
+        val phase = phases.detect(fen, rules) ?: return null
+        val complexity = complexityAnalyzer.analyze(fen, latestComplexitySignals, rules) ?: return null
         val allocation = budgetEngine.allocate(
             BudgetRequest(phase.phase, complexity.category, profile, remainingGlobalBudgetMs, estimatedRemainingPlies)
         )
         lastAllocatedFen = fen.trim()
         lastAllocatedPhase = phase
+        lastAllocatedRules = rules
         lastAllocatedBudgetMs = allocation.allocatedMs
         latestState = latestState.copy(phase = phase, complexity = complexity, allocation = allocation)
         return allocation
@@ -84,9 +90,12 @@ class AutoMove3Coordinator(
     ): AutoMove3State {
         val acceptedRequest = requestId ?: searchResults.begin(fen)
         if (!searchResults.accept(acceptedRequest, fen, analysis)) return latestState
-        val phase = if (lastAllocatedFen == fen.trim()) lastAllocatedPhase else phases.detect(fen)
+        val allocationMatchesPosition = lastAllocatedFen == fen.trim()
+        val allocatedPhase = if (allocationMatchesPosition) lastAllocatedPhase else null
+        val allocatedRules = if (allocationMatchesPosition) lastAllocatedRules else null
         lastAllocatedFen = null
         lastAllocatedPhase = null
+        lastAllocatedRules = null
         val score = analysis.scoreDetail ?: parseLegacyScore(analysis.score)
         val currentEvaluationWhiteCp = (score as? EngineScore.Centipawn)?.value?.let { cp ->
             when (analysis.scorePerspective) {
@@ -115,7 +124,10 @@ class AutoMove3Coordinator(
             tacticalThreatCount = maxOf(signals.tacticalThreatCount, if (volatilitySignal) 1 else 0),
             searchStable = signals.searchStable ?: (analysis.depth != null && analysis.depth >= 12 && analysis.principalVariationUci.isNotEmpty())
         )
-        val complexity = complexityAnalyzer.analyze(fen, effectiveSignals)
+        val rules = allocatedRules
+            ?: (ChessRulesValidator.inspect(fen) as? ChessRulesResult.Valid)?.snapshot
+        val phase = allocatedPhase ?: rules?.let { phases.detect(fen, it) }
+        val complexity = complexityAnalyzer.analyze(fen, effectiveSignals, rules)
         latestComplexitySignals = effectiveSignals
         val mate = mateIntelligence.assess(fen, score, analysis.principalVariationUci, searchComplete)
         val materialCount = fen.substringBefore(' ').count { it in "pnbrqkPNBRQK" }
